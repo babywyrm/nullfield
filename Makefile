@@ -3,7 +3,7 @@ IMAGE     := ghcr.io/babywyrm/$(APP)
 VERSION   := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 GOFLAGS   := -ldflags="-s -w -X main.version=$(VERSION)"
 
-.PHONY: build build-all build-controller build-injector build-extauthz build-extauthz-linux build-tetragon build-tetragon-linux run test lint docker docker-extauthz docker-tetragon push clean
+.PHONY: build build-all build-controller build-injector build-extauthz build-extauthz-linux build-extproc build-extproc-linux build-tetragon build-tetragon-linux run test lint docker docker-extauthz docker-extproc docker-tetragon push clean
 
 build:
 	CGO_ENABLED=0 go build $(GOFLAGS) -o bin/$(APP) ./cmd/$(APP)
@@ -17,6 +17,9 @@ build-injector:
 build-extauthz:
 	CGO_ENABLED=0 go build $(GOFLAGS) -o bin/$(APP)-extauthz ./cmd/$(APP)-extauthz
 
+build-extproc:
+	CGO_ENABLED=0 go build $(GOFLAGS) -o bin/$(APP)-extproc ./cmd/$(APP)-extproc
+
 build-tetragon:
 	CGO_ENABLED=0 go build $(GOFLAGS) -o bin/$(APP)-tetragon ./cmd/$(APP)-tetragon
 
@@ -26,10 +29,13 @@ build-tetragon:
 build-extauthz-linux:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOFLAGS) -o bin/$(APP)-extauthz-linux-amd64 ./cmd/$(APP)-extauthz
 
+build-extproc-linux:
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOFLAGS) -o bin/$(APP)-extproc-linux-amd64 ./cmd/$(APP)-extproc
+
 build-tetragon-linux:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOFLAGS) -o bin/$(APP)-tetragon-linux-amd64 ./cmd/$(APP)-tetragon
 
-build-all: build build-controller build-injector build-extauthz build-tetragon
+build-all: build build-controller build-injector build-extauthz build-extproc build-tetragon
 
 run: build
 	./bin/$(APP)
@@ -46,6 +52,10 @@ docker:
 docker-extauthz:
 	docker build --platform linux/amd64 -f Dockerfile.extauthz \
 		-t $(IMAGE)-extauthz:$(VERSION) -t $(IMAGE)-extauthz:latest .
+
+docker-extproc:
+	docker build --platform linux/amd64 -f Dockerfile.extproc \
+		-t $(IMAGE)-extproc:$(VERSION) -t $(IMAGE)-extproc:latest .
 
 docker-tetragon:
 	docker build --platform linux/amd64 -f Dockerfile.tetragon \

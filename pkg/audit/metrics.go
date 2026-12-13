@@ -38,7 +38,17 @@ var (
 		Name: "nullfield_arbiter_decisions_total",
 		Help: "Total arbiter decisions across mesh, inference, and Tetragon streams by transport, gate, reason class, counterfactual, and attester",
 	}, []string{"transport", "gate", "reason_class", "counterfactual", "attester"})
+
+	intentReceiptsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "nullfield_intent_receipts_total",
+		Help: "Total Txn-Intent JWS receipts minted over LLM tool-call responses by surface, delivery mode, and outcome",
+	}, []string{"surface", "delivery", "outcome"})
 )
+
+// RecordIntentReceipt increments nullfield_intent_receipts_total.
+func RecordIntentReceipt(surface, delivery, outcome string) {
+	intentReceiptsTotal.WithLabelValues(surface, delivery, outcome).Inc()
+}
 
 // MetricsEmitter increments Prometheus counters based on audit events.
 type MetricsEmitter struct{}
