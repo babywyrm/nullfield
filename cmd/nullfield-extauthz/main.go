@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
@@ -185,6 +187,25 @@ func main() {
 		}
 	}
 
+	metricsAddr := os.Getenv("NULLFIELD_EXTAUTHZ_METRICS_ADDR")
+	if metricsAddr == "" {
+		metricsAddr = ":9192"
+	}
+	var metricsSrv *http.Server
+	if metricsAddr != "off" && metricsAddr != "none" {
+		metricsSrv = &http.Server{
+			Addr:              metricsAddr,
+			Handler:           newMetricsMux(healthSrv),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() {
+			logger.Info("nullfield ext_authz metrics listening", "addr", metricsAddr)
+			if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				logger.Error("metrics server", "error", err)
+			}
+		}()
+	}
+
 	go func() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
@@ -192,6 +213,11 @@ func main() {
 		logger.Info("shutting down")
 		rootCancel()
 		healthSrv.SetServingStatus("", healthv1.HealthCheckResponse_NOT_SERVING)
+		if metricsSrv != nil {
+			sc, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = metricsSrv.Shutdown(sc)
+			cancel()
+		}
 		grpcServer.GracefulStop()
 	}()
 
@@ -451,4 +477,23 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+func newMetricsMux(healthSrv *health.Server) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		chk, err := healthSrv.Check(r.Context(), &healthv1.HealthCheckRequest{})
+		if err != nil || chk.GetStatus() != healthv1.HealthCheckResponse_SERVING {
+			http.Error(w, "not serving", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.Handle("/metrics", promhttp.Handler())
+	return mux
 }

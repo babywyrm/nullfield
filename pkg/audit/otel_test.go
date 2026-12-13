@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -42,5 +43,23 @@ func TestASpanCarriesTheRunAndProvenance(t *testing.T) {
 		if got[k] != want {
 			t.Errorf("%s = %q, want %q", k, got[k], want)
 		}
+	}
+}
+
+func TestHostTaintedSpanMarksErrorStatus(t *testing.T) {
+	spans := tracetest.NewSpanRecorder()
+	prev := tracer
+	tracer = sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test")
+	t.Cleanup(func() { tracer = prev })
+
+	NewOTLPEmitter().Emit(context.Background(), Event{
+		Type:        EventHostTainted,
+		Gate:        "posture",
+		ReasonClass: "host_tainted",
+		Reason:      "spawned /bin/sh",
+	})
+	ended := spans.Ended()
+	if len(ended) != 1 || ended[0].Status().Code != codes.Error {
+		t.Fatalf("span status = %+v, want Error", ended)
 	}
 }

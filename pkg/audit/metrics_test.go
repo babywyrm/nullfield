@@ -3,7 +3,19 @@ package audit
 import (
 	"context"
 	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 )
+
+func counterVal(t *testing.T, c prometheus.Counter) float64 {
+	t.Helper()
+	var m dto.Metric
+	if err := c.Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetCounter().GetValue()
+}
 
 func TestMetricsEmitter_DoesNotPanic(t *testing.T) {
 	m := NewMetricsEmitter()
@@ -143,4 +155,35 @@ type recordingEmitter struct {
 
 func (r *recordingEmitter) Emit(_ context.Context, event Event) {
 	r.event = event
+}
+
+func TestArbiterDecisionAndHostTaintedCountersIncrement(t *testing.T) {
+	m := NewMetricsEmitter()
+	ctx := context.Background()
+
+	beforeDec := counterVal(t, arbiterDecisionsTotal.WithLabelValues("E", "http_signature", "signature_invalid", "", "mesh-spiffe"))
+	beforeTaint := counterVal(t, anomalyAlertsTotal.WithLabelValues("host_tainted"))
+
+	m.Emit(ctx, Event{
+		Type:        EventArbiterDecision,
+		Transport:   "E",
+		Gate:        "http_signature",
+		ReasonClass: "signature_invalid",
+		Attester:    "mesh-spiffe",
+	})
+	m.Emit(ctx, Event{
+		Type:        EventHostTainted,
+		Gate:        "posture",
+		ReasonClass: "host_tainted",
+	})
+
+	afterDec := counterVal(t, arbiterDecisionsTotal.WithLabelValues("E", "http_signature", "signature_invalid", "", "mesh-spiffe"))
+	afterTaint := counterVal(t, anomalyAlertsTotal.WithLabelValues("host_tainted"))
+
+	if afterDec-beforeDec != 1 {
+		t.Fatalf("arbiterDecisionsTotal delta = %v, want 1", afterDec-beforeDec)
+	}
+	if afterTaint-beforeTaint != 1 {
+		t.Fatalf("anomalyAlertsTotal(host_tainted) delta = %v, want 1", afterTaint-beforeTaint)
+	}
 }

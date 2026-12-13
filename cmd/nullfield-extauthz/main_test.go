@@ -5,8 +5,11 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,6 +196,31 @@ func TestPostureMirrorHoldsHealthNotServingUntilSnapshotSyncs(t *testing.T) {
 	}
 	if _, tainted := g.Posture.Check("spiffe://cluster.local/ns/agents/sa/tainted", ""); !tainted {
 		t.Fatal("SERVING flipped before pre-existing taint reached g.Posture")
+	}
+}
+
+func TestExtAuthzMetricsMuxExposesPrometheusAndTracksReadiness(t *testing.T) {
+	healthSrv := health.NewServer()
+	healthSrv.SetServingStatus("", healthv1.HealthCheckResponse_NOT_SERVING)
+	mux := newMetricsMux(healthSrv)
+
+	r1 := httptest.NewRecorder()
+	mux.ServeHTTP(r1, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if r1.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz when NOT_SERVING = %d, want 503", r1.Code)
+	}
+
+	healthSrv.SetServingStatus("", healthv1.HealthCheckResponse_SERVING)
+	r2 := httptest.NewRecorder()
+	mux.ServeHTTP(r2, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if r2.Code != http.StatusOK {
+		t.Fatalf("/readyz when SERVING = %d, want 200", r2.Code)
+	}
+
+	m := httptest.NewRecorder()
+	mux.ServeHTTP(m, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if m.Code != http.StatusOK || !strings.Contains(m.Body.String(), "nullfield_") {
+		t.Fatalf("/metrics status=%d, missing nullfield_ metrics", m.Code)
 	}
 }
 

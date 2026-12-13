@@ -33,6 +33,11 @@ var (
 		Name: "nullfield_anomaly_alerts_total",
 		Help: "Total anomaly detection alerts by type",
 	}, []string{"type"})
+
+	arbiterDecisionsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "nullfield_arbiter_decisions_total",
+		Help: "Total arbiter decisions across mesh, inference, and Tetragon streams by transport, gate, reason class, counterfactual, and attester",
+	}, []string{"transport", "gate", "reason_class", "counterfactual", "attester"})
 )
 
 // MetricsEmitter increments Prometheus counters based on audit events.
@@ -70,6 +75,25 @@ func (m *MetricsEmitter) Emit(_ context.Context, event Event) {
 
 	case EventHostTainted:
 		anomalyAlertsTotal.WithLabelValues("host_tainted").Inc()
+
+	case EventArbiterDecision:
+		transport := event.Transport
+		if transport == "" {
+			transport = "unknown"
+		}
+		gate := event.Gate
+		if gate == "" {
+			gate = "policy"
+		}
+		rc := event.ReasonClass
+		if rc == "" {
+			rc = "unspecified"
+		}
+		attester := event.Attester
+		if attester == "" {
+			attester = "none"
+		}
+		arbiterDecisionsTotal.WithLabelValues(transport, gate, rc, event.Counterfactual, attester).Inc()
 	}
 }
 

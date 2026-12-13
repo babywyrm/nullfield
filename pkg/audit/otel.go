@@ -106,7 +106,7 @@ func (o *OTLPEmitter) Emit(ctx context.Context, event Event) {
 	}
 
 	switch event.Type {
-	case EventToolDenied, EventIdentityFailed, EventCircuitTripped:
+	case EventToolDenied, EventIdentityFailed, EventCircuitTripped, EventHostTainted:
 		span.SetStatus(codes.Error, event.Reason)
 	case EventToolAllowed:
 		span.SetStatus(codes.Ok, "")

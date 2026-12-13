@@ -9,5 +9,5 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -ldflags="-s -w" -o /nu
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /nullfield-extauthz /nullfield-extauthz
 USER nonroot:nonroot
-EXPOSE 9191
+EXPOSE 9191 9192
 ENTRYPOINT ["/nullfield-extauthz"]
