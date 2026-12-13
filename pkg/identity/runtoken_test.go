@@ -1,9 +1,14 @@
 package identity
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -154,5 +159,57 @@ func TestAListedDelegateMayPresentARunTokenIssuedToAnAllowedWorkload(t *testing.
 	outside["req_wl"] = otherRun
 	if _, _, err := verifyRun(t, cfg, RunTokenType, outside, mcpGitHub); !errors.Is(err, ErrRunTokenUnbound) {
 		t.Fatalf("req_wl outside for: got %v, want ErrRunTokenUnbound", err)
+	}
+}
+
+func TestEdDSARunTokenWithConfirmationJKTAndLookupPublicKey(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jkt, err := JWKThumbprint(pub)
+	if err != nil || jkt == "" {
+		t.Fatalf("JWKThumbprint(ed25519): jkt=%q err=%v", jkt, err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{{
+				"kty": "OKP",
+				"crv": "Ed25519",
+				"kid": "ed-1",
+				"x":   base64.RawURLEncoding.EncodeToString(pub),
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	claims := runClaims()
+	claims["cnf"] = map[string]any{"jkt": jkt}
+	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	tok.Header["kid"] = "ed-1"
+	tok.Header["typ"] = RunTokenType
+	signed, err := tok.SignedString(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	v := NewRunTokenVerifier(RunTokenConfig{JWKSURI: srv.URL, Audience: domain})
+	_, run, err := v.Verify(signed, runner)
+	if err != nil {
+		t.Fatalf("EdDSA run token refused: %v", err)
+	}
+	if run.ConfirmationJKT != jkt {
+		t.Fatalf("ConfirmationJKT = %q, want %q", run.ConfirmationJKT, jkt)
+	}
+
+	jwks := NewJWKSVerifier(JWKSVerifierConfig{JWKSURI: srv.URL})
+	gotPub, err := jwks.LookupPublicKey("ed-1")
+	if err != nil {
+		t.Fatalf("LookupPublicKey(ed-1): %v", err)
+	}
+	gotJKT, err := JWKThumbprint(gotPub)
+	if err != nil || gotJKT != jkt {
+		t.Fatalf("round-trip JKT = %q (err=%v), want %q", gotJKT, err, jkt)
 	}
 }

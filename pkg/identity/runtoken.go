@@ -33,6 +33,9 @@ type Run struct {
 	Presenter string
 	// Context is the tctx claim: what the controller fixed for this run.
 	Context map[string]any
+	// ConfirmationJKT is the optional RFC 7800 cnf.jkt JWK thumbprint binding
+	// this run token to a proof-of-possession HTTP Message Signature key.
+	ConfirmationJKT string
 }
 
 // RunTokenDelegate permits Workload to present a run token whose req_wl matches
@@ -98,6 +101,9 @@ func (v *RunTokenVerifier) Verify(token, workload string) (*Identity, *Run, erro
 		Presenter: workload,
 	}
 	run.Context, _ = id.Claims["tctx"].(map[string]any)
+	if cnf, ok := id.Claims["cnf"].(map[string]any); ok {
+		run.ConfirmationJKT, _ = cnf["jkt"].(string)
+	}
 	if run.ID == "" || run.Workload == "" {
 		return nil, nil, fmt.Errorf("run token: txn and req_wl must be non-empty strings")
 	}

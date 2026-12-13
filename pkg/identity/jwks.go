@@ -1,14 +1,17 @@
 package identity
 
 import (
-	"crypto/rsa"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math/big"
-	"crypto/elliptic"
-	"encoding/base64"
 	"net/http"
 	"strings"
 	"sync"
@@ -63,6 +66,7 @@ func NewJWKSVerifier(cfg JWKSVerifierConfig) *JWKSVerifier {
 	if len(cfg.AllowedAlgs) == 0 {
 		algs["RS256"] = true
 		algs["ES256"] = true
+		algs["EDDSA"] = true
 	} else {
 		for _, a := range cfg.AllowedAlgs {
 			algs[strings.ToUpper(a)] = true
@@ -117,7 +121,7 @@ func (v *JWKSVerifier) Verify(r *http.Request) (*Identity, error) {
 	}
 
 	alg := token.Method.Alg()
-	if !v.allowedAlgs[alg] {
+	if !v.allowedAlgs[strings.ToUpper(alg)] {
 		return nil, fmt.Errorf("disallowed signing algorithm: %s", alg)
 	}
 	if typ, _ := token.Header["typ"].(string); v.typ != "" && !strings.EqualFold(typ, v.typ) {
@@ -168,20 +172,27 @@ func (v *JWKSVerifier) keyFunc(token *jwt.Token) (any, error) {
 	if kid == "" {
 		return nil, fmt.Errorf("token missing kid header")
 	}
+	return v.LookupPublicKey(kid)
+}
 
+// LookupPublicKey resolves kid from the cached or freshly fetched JWKS.
+func (v *JWKSVerifier) LookupPublicKey(kid string) (crypto.PublicKey, error) {
+	if kid == "" {
+		return nil, fmt.Errorf("empty key id")
+	}
 	if key := v.getCachedKey(kid); key != nil {
 		return key, nil
 	}
-
 	if err := v.fetchKeys(); err != nil {
 		return nil, fmt.Errorf("failed to fetch JWKS: %w", err)
 	}
-
 	if key := v.getCachedKey(kid); key != nil {
 		return key, nil
 	}
 	return nil, fmt.Errorf("key %s not found in JWKS", kid)
 }
+
+var jwksHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 func (v *JWKSVerifier) getCachedKey(kid string) any {
 	v.mu.RLock()
@@ -193,7 +204,7 @@ func (v *JWKSVerifier) getCachedKey(kid string) any {
 }
 
 func (v *JWKSVerifier) fetchKeys() error {
-	resp, err := http.Get(v.jwksURI)
+	resp, err := jwksHTTPClient.Get(v.jwksURI)
 	if err != nil {
 		return err
 	}
@@ -230,6 +241,11 @@ func (v *JWKSVerifier) fetchKeys() error {
 			}
 		case "EC":
 			key, err := parseECKey(raw)
+			if err == nil {
+				newKeys[header.KID] = key
+			}
+		case "OKP":
+			key, err := parseOKPKey(raw)
 			if err == nil {
 				newKeys[header.KID] = key
 			}
@@ -370,4 +386,74 @@ func parseECKey(raw json.RawMessage) (*ecdsa.PublicKey, error) {
 		X:     new(big.Int).SetBytes(xb),
 		Y:     new(big.Int).SetBytes(yb),
 	}, nil
+}
+
+func parseOKPKey(raw json.RawMessage) (ed25519.PublicKey, error) {
+	var k struct {
+		Crv string `json:"crv"`
+		X   string `json:"x"`
+	}
+	if err := json.Unmarshal(raw, &k); err != nil {
+		return nil, err
+	}
+	if k.Crv != "Ed25519" {
+		return nil, fmt.Errorf("unsupported OKP curve: %s", k.Crv)
+	}
+	xb, err := base64.RawURLEncoding.DecodeString(k.X)
+	if err != nil {
+		return nil, err
+	}
+	if len(xb) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("invalid Ed25519 public key length %d", len(xb))
+	}
+	return ed25519.PublicKey(xb), nil
+}
+
+// JWKThumbprint computes the RFC 7638 SHA-256 JWK thumbprint (base64url without
+// padding) for Ed25519, ECDSA (P-256/P-384/P-521), and RSA public keys.
+func JWKThumbprint(pub crypto.PublicKey) (string, error) {
+	var canonical string
+	switch k := pub.(type) {
+	case ed25519.PublicKey:
+		if len(k) != ed25519.PublicKeySize {
+			return "", fmt.Errorf("invalid Ed25519 key size %d", len(k))
+		}
+		x := base64.RawURLEncoding.EncodeToString(k)
+		canonical = fmt.Sprintf(`{"crv":"Ed25519","kty":"OKP","x":%q}`, x)
+	case *ecdsa.PublicKey:
+		crv, byteLen, err := curveParams(k.Curve)
+		if err != nil {
+			return "", err
+		}
+		x := base64.RawURLEncoding.EncodeToString(padFixed(k.X, byteLen))
+		y := base64.RawURLEncoding.EncodeToString(padFixed(k.Y, byteLen))
+		canonical = fmt.Sprintf(`{"crv":%q,"kty":"EC","x":%q,"y":%q}`, crv, x, y)
+	case *rsa.PublicKey:
+		e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(k.E)).Bytes())
+		n := base64.RawURLEncoding.EncodeToString(k.N.Bytes())
+		canonical = fmt.Sprintf(`{"e":%q,"kty":"RSA","n":%q}`, e, n)
+	default:
+		return "", fmt.Errorf("unsupported public key type %T for JWK thumbprint", pub)
+	}
+	sum := sha256.Sum256([]byte(canonical))
+	return base64.RawURLEncoding.EncodeToString(sum[:]), nil
+}
+
+func curveParams(c elliptic.Curve) (string, int, error) {
+	switch c {
+	case elliptic.P256():
+		return "P-256", 32, nil
+	case elliptic.P384():
+		return "P-384", 48, nil
+	case elliptic.P521():
+		return "P-521", 66, nil
+	default:
+		return "", 0, fmt.Errorf("unsupported elliptic curve")
+	}
+}
+
+func padFixed(v *big.Int, size int) []byte {
+	out := make([]byte, size)
+	v.FillBytes(out)
+	return out
 }
