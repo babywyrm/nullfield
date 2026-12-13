@@ -241,3 +241,40 @@ func TestHTTPSignatureConfigValidatesAndLoadsOnBothFrontDoors(t *testing.T) {
 		t.Fatalf("LoadProxySpecFromFile refused valid standalone httpSignature: %v", err)
 	}
 }
+
+func TestIntentTokenConfigValidatesAndLoadsOnBothFrontDoors(t *testing.T) {
+	for name, doc := range map[string]string{
+		"missing audience":       "  intentToken:\n    jwksUri: http://extproc/jwks\n  rules:\n    - action: ALLOW\n",
+		"bad maxLifetime":        "  intentToken:\n    jwksUri: http://extproc/jwks\n    audience: cluster.local\n    maxLifetime: forever\n  rules:\n    - action: ALLOW\n",
+		"requireIntent orphaned": "  rules:\n    - action: ALLOW\n      requireIntent: true\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := parse(doc); err == nil {
+				t.Fatalf("expected error for %s, got nil", name)
+			}
+		})
+	}
+
+	valid := header + `  intentToken:
+    jwksUri: http://extproc/.well-known/jwks.json
+    audience: cluster.local
+    issuer: https://extproc.nullfield.internal
+    maxLifetime: 60s
+    optional: true
+  rules:
+    - action: ALLOW
+      requireIntent: true
+      celExpression: has(request.intent) && request.intent.model == "qwen3:4b"
+`
+	path := filepath.Join(t.TempDir(), "policy.yaml")
+	if err := os.WriteFile(path, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSpecFromFile(path); err != nil {
+		t.Fatalf("LoadSpecFromFile refused valid intentToken: %v", err)
+	}
+	if _, err := LoadProxySpecFromFile(path); err != nil {
+		t.Fatalf("LoadProxySpecFromFile refused valid standalone intentToken: %v", err)
+	}
+}
+

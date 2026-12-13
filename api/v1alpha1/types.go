@@ -21,6 +21,7 @@ type NullfieldPolicySpec struct {
 	Identity       *IdentityConfig      `json:"identity,omitempty" yaml:"identity,omitempty"`
 	RunToken       *RunTokenConfig      `json:"runToken,omitempty" yaml:"runToken,omitempty"`
 	HTTPSignature  *HTTPSignatureConfig `json:"httpSignature,omitempty" yaml:"httpSignature,omitempty"`
+	IntentToken    *IntentTokenConfig   `json:"intentToken,omitempty" yaml:"intentToken,omitempty"`
 	Integrity      *IntegrityConfig     `json:"integrity,omitempty" yaml:"integrity,omitempty"`
 	Anomaly        *AnomalyConfig       `json:"anomaly,omitempty" yaml:"anomaly,omitempty"`
 	Rules          []Rule               `json:"rules" yaml:"rules"`
@@ -89,6 +90,19 @@ type HTTPSignatureConfig struct {
 	MaxAge     string   `json:"maxAge,omitempty" yaml:"maxAge,omitempty"`
 	ClockSkew  string   `json:"clockSkew,omitempty" yaml:"clockSkew,omitempty"`
 	ForwardTo  []string `json:"forwardTo,omitempty" yaml:"forwardTo,omitempty"`
+}
+
+// IntentTokenConfig verifies Txn-Intent JWS receipts minted over LLM-proposed
+// tool invocations across nullfield-extauthz and the standalone nullfield proxy.
+type IntentTokenConfig struct {
+	JWKSURI     string             `json:"jwksUri" yaml:"jwksUri"`
+	Audience    string             `json:"audience" yaml:"audience"`
+	Issuer      string             `json:"issuer,omitempty" yaml:"issuer,omitempty"`
+	MaxLifetime string             `json:"maxLifetime,omitempty" yaml:"maxLifetime,omitempty"`
+	ClockSkew   string             `json:"clockSkew,omitempty" yaml:"clockSkew,omitempty"`
+	Optional    bool               `json:"optional,omitempty" yaml:"optional,omitempty"`
+	ForwardTo   []string           `json:"forwardTo,omitempty" yaml:"forwardTo,omitempty"`
+	Delegates   []RunTokenDelegate `json:"delegates,omitempty" yaml:"delegates,omitempty"`
 }
 
 type IdentityConfig struct {
@@ -207,6 +221,7 @@ type Rule struct {
 	Direction       Direction            `json:"direction,omitempty" yaml:"direction,omitempty"`
 	Destination     string               `json:"destination,omitempty" yaml:"destination,omitempty"`
 	RequireIdentity bool                 `json:"requireIdentity,omitempty" yaml:"requireIdentity,omitempty"`
+	RequireIntent   bool                 `json:"requireIntent,omitempty" yaml:"requireIntent,omitempty"`
 	MaxCallsPerMin  int                  `json:"maxCallsPerMinute,omitempty" yaml:"maxCallsPerMinute,omitempty"`
 	CELExpression   string               `json:"celExpression,omitempty" yaml:"celExpression,omitempty"`
 	InjectCred      *CredentialRef       `json:"injectCredential,omitempty" yaml:"injectCredential,omitempty"`

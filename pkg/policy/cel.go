@@ -73,6 +73,15 @@ func celInput(req Request) map[string]any {
 			"context":   nonNilMap(run.Context),
 		}
 	}
+	if in := req.Intent; in != nil {
+		r["intent"] = map[string]any{
+			"jti":      in.ID,
+			"issuer":   in.Issuer,
+			"model":    in.Model,
+			"run_id":   in.RunID,
+			"workload": in.Workload,
+		}
+	}
 	return map[string]any{"request": r}
 }
 

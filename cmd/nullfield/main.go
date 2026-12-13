@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -28,6 +29,7 @@ import (
 	"github.com/babywyrm/nullfield/pkg/httpsig"
 	"github.com/babywyrm/nullfield/pkg/identity"
 	"github.com/babywyrm/nullfield/pkg/inspection"
+	"github.com/babywyrm/nullfield/pkg/intent"
 	"github.com/babywyrm/nullfield/pkg/policy"
 	"github.com/babywyrm/nullfield/pkg/proxy"
 	"github.com/babywyrm/nullfield/pkg/registry"
@@ -327,6 +329,52 @@ func main() {
 	}
 
 	// Build handler — gateway mode (multi-upstream) or sidecar mode (single upstream).
+	var intentSigner *intent.Signer
+	var intentAudience string
+	if os.Getenv("NULLFIELD_INTENT_SIGNER_ENABLED") == "true" {
+		var privKey crypto.Signer
+		if keyPath := os.Getenv("NULLFIELD_INTENT_KEY_FILE"); keyPath != "" {
+			pemBytes, err := os.ReadFile(keyPath)
+			if err != nil {
+				logger.Error("read NULLFIELD_INTENT_KEY_FILE", "path", keyPath, "error", err)
+				os.Exit(1)
+			}
+			privKey, err = intent.ParseSignerKeyPEM(pemBytes)
+			if err != nil {
+				logger.Error("parse NULLFIELD_INTENT_KEY_FILE", "path", keyPath, "error", err)
+				os.Exit(1)
+			}
+		}
+		ttl := intent.DefaultTTL
+		if rawTTL := os.Getenv("NULLFIELD_INTENT_TTL"); rawTTL != "" {
+			parsedTTL, err := time.ParseDuration(rawTTL)
+			if err != nil || parsedTTL <= 0 {
+				logger.Error("invalid NULLFIELD_INTENT_TTL", "value", rawTTL, "error", err)
+				os.Exit(1)
+			}
+			ttl = parsedTTL
+		}
+		issuer := os.Getenv("NULLFIELD_INTENT_ISSUER")
+		if issuer == "" {
+			issuer = "https://proxy.nullfield.internal"
+		}
+		intentAudience = os.Getenv("NULLFIELD_INTENT_AUDIENCE")
+		if intentAudience == "" {
+			intentAudience = "cluster.local"
+		}
+		intentSigner, err = intent.NewSigner(intent.SignerConfig{
+			KeyID:      os.Getenv("NULLFIELD_INTENT_KID"),
+			Issuer:     issuer,
+			PrivateKey: privKey,
+			TTL:        ttl,
+		})
+		if err != nil {
+			logger.Error("intent signer init", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("standalone Txn-Intent response signing enabled", "issuer", issuer, "audience", intentAudience)
+	}
+
 	var httpHandler http.Handler
 	if cfg.RoutesPath != "" {
 		gwCfg, err := proxy.LoadGatewayConfig(cfg.RoutesPath)
@@ -385,7 +433,22 @@ func main() {
 			hsRequired = hs.Required
 			logger.Info("http signature verification enabled", "jwksUri", hs.JWKSURI, "required", hs.Required)
 		}
-		mediateInference := hsVerifier != nil
+		var itVerifier *intent.Verifier
+		var itOptional bool
+		if it := spec.IntentToken; it != nil {
+			maxLife, _ := time.ParseDuration(it.MaxLifetime)
+			clockSkew, _ := time.ParseDuration(it.ClockSkew)
+			itVerifier = intent.NewVerifier(intent.VerifierConfig{
+				JWKSURI:     it.JWKSURI,
+				Audience:    it.Audience,
+				Issuer:      it.Issuer,
+				MaxLifetime: maxLife,
+				ClockSkew:   clockSkew,
+			})
+			itOptional = it.Optional
+			logger.Info("intent token verification enabled", "jwksUri", it.JWKSURI, "audience", it.Audience, "optional", it.Optional)
+		}
+		mediateInference := hsVerifier != nil || intentSigner != nil
 		for _, r := range spec.Rules {
 			if r.CELExpression != "" {
 				mediateInference = true
@@ -394,22 +457,26 @@ func main() {
 		}
 
 		httpHandler = proxy.NewHandler(proxy.HandlerOpts{
-			UpstreamURL:      upstream,
-			Engine:           activeEngine,
-			Auditor:          auditor,
-			Verifier:         verifier,
-			Integrity:        integrityChecker,
-			HTTPSig:          hsVerifier,
-			HTTPSigRequired:  hsRequired,
-			MediateInference: mediateInference,
-			Velocity:         velocityTracker,
-			Budgets:          budgetTracker,
-			Holds:            holdManager,
-			Registry:         reg,
-			Breaker:          breaker,
-			Credentials:      credProvider,
-			Inspector:        inspector,
-			Logger:           logger,
+			UpstreamURL:         upstream,
+			Engine:              activeEngine,
+			Auditor:             auditor,
+			Verifier:            verifier,
+			Integrity:           integrityChecker,
+			HTTPSig:             hsVerifier,
+			HTTPSigRequired:     hsRequired,
+			IntentTokens:        itVerifier,
+			IntentTokenOptional: itOptional,
+			IntentSigner:        intentSigner,
+			IntentAudience:      intentAudience,
+			MediateInference:    mediateInference,
+			Velocity:            velocityTracker,
+			Budgets:             budgetTracker,
+			Holds:               holdManager,
+			Registry:            reg,
+			Breaker:             breaker,
+			Credentials:         credProvider,
+			Inspector:           inspector,
+			Logger:              logger,
 		})
 	}
 
@@ -441,6 +508,9 @@ func main() {
 		w.Write([]byte("ok"))
 	})
 	adminMux.Handle("/metrics", promhttp.Handler())
+	if intentSigner != nil {
+		adminMux.Handle("/.well-known/jwks.json", intentSigner.JWKSHandler())
+	}
 	if holdManager != nil {
 		hold.RegisterAdminHandlers(adminMux, holdManager)
 		logger.Info("hold admin API registered at /admin/holds")

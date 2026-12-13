@@ -45,6 +45,7 @@ func (e *RuleEngine) matchesCEL(i int, req Request) (bool, error) {
 
 const (
 	GatePolicy = "policy"
+	GateIntent = "intent"
 
 	ReasonClassAllowed          = "allowed"
 	ReasonClassPolicyDenied     = "policy_denied"
@@ -52,6 +53,7 @@ const (
 	ReasonClassPolicyScoped     = "policy_scoped"
 	ReasonClassDefaultDeny      = "default_deny"
 	ReasonClassIdentityRequired = "identity_required"
+	ReasonClassIntentMissing    = "intent_missing"
 	ReasonClassExpressionError  = "expression_error"
 )
 
@@ -65,6 +67,18 @@ func (e *RuleEngine) Evaluate(_ context.Context, req Request) Decision {
 		}
 		if !matchesWhen(rule, req) {
 			continue
+		}
+		if rule.RequireIntent && req.Intent == nil {
+			return Decision{
+				Allowed:     false,
+				Reason:      "Txn-Intent required by rule",
+				Gate:        GateIntent,
+				ReasonClass: ReasonClassIntentMissing,
+				RuleIndex:   i,
+				RuleID:      rule.ID,
+				Labels:      cloneLabels(rule.AuditLabels),
+				MatchedRule: &rule,
+			}
 		}
 		if ok, err := e.matchesCEL(i, req); err != nil {
 			return Decision{

@@ -26,6 +26,7 @@ import (
 	"github.com/babywyrm/nullfield/pkg/identity"
 	"github.com/babywyrm/nullfield/pkg/inference"
 	"github.com/babywyrm/nullfield/pkg/inspection"
+	"github.com/babywyrm/nullfield/pkg/intent"
 	"github.com/babywyrm/nullfield/pkg/policy"
 	"github.com/babywyrm/nullfield/pkg/registry"
 	"github.com/babywyrm/nullfield/pkg/scope"
@@ -33,53 +34,65 @@ import (
 
 // Handler is the main reverse proxy handler that intercepts MCP and inference traffic.
 type Handler struct {
-	upstream         *httputil.ReverseProxy
-	upstreamAddr     string
-	engine           policy.Engine
-	auditor          audit.Emitter
-	verifier         identity.Verifier
-	integrity        *identity.IntegrityChecker
-	httpSig          *httpsig.Verifier
-	httpSigRequired  bool
-	mediateInference bool
-	gates            gates.Gates
-	holds            *hold.Manager
-	credentials      *credentials.MultiProvider
-	inspector        *inspection.Inspector
-	logger           *slog.Logger
+	upstream            *httputil.ReverseProxy
+	upstreamAddr        string
+	engine              policy.Engine
+	auditor             audit.Emitter
+	verifier            identity.Verifier
+	integrity           *identity.IntegrityChecker
+	httpSig             *httpsig.Verifier
+	httpSigRequired     bool
+	intentTokens        *intent.Verifier
+	intentTokenOptional bool
+	intentSigner        *intent.Signer
+	intentAudience      string
+	mediateInference    bool
+	gates               gates.Gates
+	holds               *hold.Manager
+	credentials         *credentials.MultiProvider
+	inspector           *inspection.Inspector
+	logger              *slog.Logger
 }
 
 type HandlerOpts struct {
-	UpstreamURL      *url.URL
-	Engine           policy.Engine
-	Auditor          audit.Emitter
-	Verifier         identity.Verifier
-	Integrity        *identity.IntegrityChecker
-	HTTPSig          *httpsig.Verifier
-	HTTPSigRequired  bool
-	MediateInference bool
-	Velocity         *anomaly.VelocityTracker
-	Budgets          *budget.Tracker
-	Holds            *hold.Manager
-	Registry         *registry.Registry
-	Breaker          *circuit.Breaker
-	Credentials      *credentials.MultiProvider
-	Inspector        *inspection.Inspector
-	Logger           *slog.Logger
+	UpstreamURL         *url.URL
+	Engine              policy.Engine
+	Auditor             audit.Emitter
+	Verifier            identity.Verifier
+	Integrity           *identity.IntegrityChecker
+	HTTPSig             *httpsig.Verifier
+	HTTPSigRequired     bool
+	IntentTokens        *intent.Verifier
+	IntentTokenOptional bool
+	IntentSigner        *intent.Signer
+	IntentAudience      string
+	MediateInference    bool
+	Velocity            *anomaly.VelocityTracker
+	Budgets             *budget.Tracker
+	Holds               *hold.Manager
+	Registry            *registry.Registry
+	Breaker             *circuit.Breaker
+	Credentials         *credentials.MultiProvider
+	Inspector           *inspection.Inspector
+	Logger              *slog.Logger
 }
 
 func NewHandler(opts HandlerOpts) *Handler {
 	proxy := httputil.NewSingleHostReverseProxy(opts.UpstreamURL)
 	return &Handler{
-		upstream:         proxy,
-		upstreamAddr:     opts.UpstreamURL.Host,
-		engine:           opts.Engine,
-		auditor:          opts.Auditor,
-		verifier:         opts.Verifier,
-		integrity:        opts.Integrity,
-		httpSig:          opts.HTTPSig,
-		httpSigRequired:  opts.HTTPSigRequired,
-		mediateInference: opts.MediateInference,
+		upstream:            proxy,
+		upstreamAddr:        opts.UpstreamURL.Host,
+		engine:              opts.Engine,
+		auditor:             opts.Auditor,
+		verifier:            opts.Verifier,
+		integrity:           opts.Integrity,
+		httpSig:             opts.HTTPSig,
+		httpSigRequired:     opts.HTTPSigRequired,
+		intentTokens:        opts.IntentTokens,
+		intentTokenOptional: opts.IntentTokenOptional,
+		intentSigner:        opts.IntentSigner,
+		intentAudience:      opts.IntentAudience,
+		mediateInference:    opts.MediateInference,
 		gates: gates.Gates{Registry: opts.Registry, Breaker: opts.Breaker,
 			Budgets: opts.Budgets, Velocity: opts.Velocity, Rates: gates.NewRates()},
 		holds:       opts.Holds,
@@ -199,11 +212,56 @@ func (h *Handler) handleToolsCall(ctx context.Context, w http.ResponseWriter, r 
 		return
 	}
 
+	var polIntent *policy.Intent
+	if h.intentTokens != nil {
+		rawIntent := r.Header.Get(intent.HeaderIntent)
+		r.Header.Del(intent.HeaderIntent)
+		if !h.intentTokenOptional || rawIntent != "" {
+			verified, ref := h.intentTokens.Verify(intent.CheckParams{
+				Token:           rawIntent,
+				CallerPrincipal: id.Subject,
+				RunID:           id.SessionID,
+				Tool:            tc.Name,
+				Arguments:       tc.Arguments,
+			})
+			if ref != nil {
+				h.auditor.Emit(ctx, eventWithIdentity(audit.Event{
+					Type:           audit.EventArbiterDecision,
+					Transport:      policy.TransportMCP,
+					Method:         req.Method,
+					ToolName:       tc.Name,
+					Gate:           ref.Gate,
+					ReasonClass:    ref.ReasonClass,
+					Reason:         ref.Reason,
+					Counterfactual: "NONE",
+				}, id))
+				h.auditor.Emit(ctx, eventWithIdentity(audit.Event{
+					Type:        audit.EventToolDenied,
+					Method:      req.Method,
+					ToolName:    tc.Name,
+					Gate:        ref.Gate,
+					ReasonClass: ref.ReasonClass,
+					Reason:      ref.Reason,
+				}, id))
+				h.writeJSONRPCError(w, req.ID, ErrCodePolicyDenied, ref.Reason)
+				return
+			}
+			polIntent = &policy.Intent{
+				ID:       verified.ID,
+				Issuer:   verified.Issuer,
+				Model:    verified.Model,
+				RunID:    verified.RunID,
+				Workload: verified.Workload,
+			}
+		}
+	}
+
 	decision := h.engine.Evaluate(ctx, policy.Request{
 		Method:    req.Method,
 		ToolName:  tc.Name,
 		Arguments: tc.Arguments,
 		Identity:  id,
+		Intent:    polIntent,
 	})
 
 	if decision.Held && h.holds != nil && decision.MatchedRule != nil && decision.MatchedRule.Hold != nil {
@@ -630,7 +688,186 @@ func (h *Handler) handleInference(ctx context.Context, w http.ResponseWriter, r 
 		Counterfactual: "NONE",
 	}, id))
 	setRequestBody(r, body)
+	if h.intentSigner != nil {
+		iw := newIntentResponseWriter(w, h.intentSigner, h.intentAudience, id.Subject, id.SessionID, h.logger)
+		h.upstream.ServeHTTP(iw, r)
+		iw.Finalize()
+		return
+	}
 	h.upstream.ServeHTTP(w, r)
+}
+
+type intentResponseMode int
+
+const (
+	intentModeUndecided intentResponseMode = iota
+	intentModePassthrough
+	intentModeBuffered
+	intentModeSSE
+)
+
+type intentResponseWriter struct {
+	dst        http.ResponseWriter
+	hdr        http.Header
+	statusCode int
+	mode       intentResponseMode
+	buf        bytes.Buffer
+	bufCapped  bool
+	sse        *inference.SSEAccumulator
+	minted     bool
+
+	signer   *intent.Signer
+	audience string
+	workload string
+	runID    string
+	logger   *slog.Logger
+}
+
+func newIntentResponseWriter(dst http.ResponseWriter, signer *intent.Signer, audience, workload, runID string, logger *slog.Logger) *intentResponseWriter {
+	return &intentResponseWriter{
+		dst:        dst,
+		hdr:        make(http.Header),
+		statusCode: http.StatusOK,
+		signer:     signer,
+		audience:   audience,
+		workload:   workload,
+		runID:      runID,
+		logger:     logger,
+	}
+}
+
+func (iw *intentResponseWriter) Header() http.Header { return iw.hdr }
+
+func (iw *intentResponseWriter) WriteHeader(code int) {
+	if iw.mode != intentModeUndecided {
+		return
+	}
+	iw.statusCode = code
+	iw.hdr.Del(intent.HeaderIntent)
+	ct := strings.ToLower(iw.hdr.Get("Content-Type"))
+	switch {
+	case code >= 200 && code < 300 && strings.Contains(ct, "text/event-stream"):
+		iw.mode = intentModeSSE
+		iw.sse = inference.NewSSEAccumulator()
+		iw.hdr.Del("Content-Length")
+		copyHeaders(iw.dst.Header(), iw.hdr)
+		iw.dst.WriteHeader(code)
+	case code >= 200 && code < 300 && strings.Contains(ct, "json"):
+		iw.mode = intentModeBuffered
+	default:
+		iw.mode = intentModePassthrough
+		copyHeaders(iw.dst.Header(), iw.hdr)
+		iw.dst.WriteHeader(code)
+	}
+}
+
+func (iw *intentResponseWriter) Write(b []byte) (int, error) {
+	if iw.mode == intentModeUndecided {
+		iw.WriteHeader(http.StatusOK)
+	}
+	switch iw.mode {
+	case intentModeBuffered:
+		if iw.buf.Len()+len(b) > 4<<20 {
+			iw.bufCapped = true
+		} else {
+			iw.buf.Write(b)
+		}
+		return len(b), nil
+	case intentModeSSE:
+		origLen := len(b)
+		if !iw.minted && iw.sse != nil && iw.sse.Write(b) {
+			iw.minted = true
+			model, calls := iw.sse.Finish()
+			if len(calls) > 0 {
+				if tok, err := iw.mintCalls(model, calls); err == nil {
+					audit.RecordIntentReceipt("proxy", "sse", "minted")
+					b = inference.InjectSSEIntent(b, tok)
+				} else {
+					audit.RecordIntentReceipt("proxy", "sse", "error")
+				}
+			}
+		}
+		if _, err := iw.dst.Write(b); err != nil {
+			return 0, err
+		}
+		if flusher, ok := iw.dst.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		return origLen, nil
+	default:
+		return iw.dst.Write(b)
+	}
+}
+
+func (iw *intentResponseWriter) Flush() {
+	if iw.mode == intentModeSSE || iw.mode == intentModePassthrough {
+		if flusher, ok := iw.dst.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	}
+}
+
+func (iw *intentResponseWriter) Finalize() {
+	if iw.mode == intentModeUndecided {
+		iw.WriteHeader(http.StatusOK)
+	}
+	if iw.mode == intentModeSSE && !iw.minted && iw.sse != nil {
+		iw.minted = true
+		model, calls := iw.sse.Finish()
+		if len(calls) > 0 {
+			if tok, err := iw.mintCalls(model, calls); err == nil {
+				audit.RecordIntentReceipt("proxy", "sse", "minted")
+				_, _ = iw.dst.Write(inference.InjectSSEIntent(nil, tok))
+				iw.Flush()
+			} else {
+				audit.RecordIntentReceipt("proxy", "sse", "error")
+			}
+		}
+		return
+	}
+	if iw.mode != intentModeBuffered {
+		return
+	}
+	if !iw.bufCapped {
+		if model, calls, ok := inference.ParseResponseTools(iw.buf.Bytes()); ok && len(calls) > 0 {
+			if tok, err := iw.mintCalls(model, calls); err == nil {
+				audit.RecordIntentReceipt("proxy", "header", "minted")
+				iw.hdr.Set(intent.HeaderIntent, tok)
+			} else {
+				audit.RecordIntentReceipt("proxy", "header", "error")
+			}
+		}
+	}
+	iw.hdr.Set("Content-Length", strconv.Itoa(iw.buf.Len()))
+	copyHeaders(iw.dst.Header(), iw.hdr)
+	iw.dst.WriteHeader(iw.statusCode)
+	_, _ = iw.dst.Write(iw.buf.Bytes())
+}
+
+func (iw *intentResponseWriter) mintCalls(model string, calls []inference.ToolCall) (string, error) {
+	names := make([]string, len(calls))
+	args := make([][]byte, len(calls))
+	for i, c := range calls {
+		names[i] = c.Name
+		args[i] = c.ArgumentsJSON
+	}
+	proposals, err := intent.ProposalsFromToolCalls(names, args)
+	if err != nil {
+		return "", err
+	}
+	return iw.signer.Mint(intent.MintParams{
+		Audience: iw.audience,
+		RunID:    iw.runID,
+		Workload: iw.workload,
+		Model:    model,
+		Intents:  proposals,
+	})
+}
+
+func copyHeaders(dst, src http.Header) {
+	for k, vals := range src {
+		dst[k] = append([]string(nil), vals...)
+	}
 }
 
 func writeHTTPJSONError(w http.ResponseWriter, status int, message string) {

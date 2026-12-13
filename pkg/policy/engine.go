@@ -44,6 +44,17 @@ type Request struct {
 
 	// Run is the verified run token, when the call carried one.
 	Run *identity.Run
+	// Intent is the verified Txn-Intent receipt, when the call carried one.
+	Intent *Intent
+}
+
+// Intent exposes verified Txn-Intent claims to CEL (`request.intent`).
+type Intent struct {
+	ID       string
+	Issuer   string
+	Model    string
+	RunID    string
+	Workload string
 }
 
 // Decision is the output of a policy evaluation.

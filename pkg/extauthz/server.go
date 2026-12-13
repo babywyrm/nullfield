@@ -18,6 +18,7 @@ import (
 	"github.com/babywyrm/nullfield/pkg/gates"
 	"github.com/babywyrm/nullfield/pkg/httpsig"
 	"github.com/babywyrm/nullfield/pkg/identity"
+	"github.com/babywyrm/nullfield/pkg/intent"
 	"github.com/babywyrm/nullfield/pkg/operations"
 	"github.com/babywyrm/nullfield/pkg/policy"
 )
@@ -72,6 +73,12 @@ type Config struct {
 	HTTPSigRequired  bool
 	HTTPSigForwardTo []string
 
+	// IntentTokens, when set, verifies Txn-Intent JWS receipts on MCP tools/call
+	// requests against the caller workload, active run, tool name, and JCS args.
+	IntentTokens        *intent.Verifier
+	IntentTokenOptional bool
+	IntentForwardTo     []string
+
 	// Operations, when set, names each call from its target's operation map.
 	// A path on a mapped target that the map cannot read one way only is
 	// refused.
@@ -113,10 +120,13 @@ type Server struct {
 	runTokens        *identity.RunTokenVerifier
 	runTokenOptional bool
 	forwardTo        map[string]bool
-	httpSig          *httpsig.Verifier
-	httpSigRequired  bool
-	httpSigForwardTo map[string]bool
-	operations       *operations.Map
+	httpSig             *httpsig.Verifier
+	httpSigRequired     bool
+	httpSigForwardTo    map[string]bool
+	intentTokens        *intent.Verifier
+	intentTokenOptional bool
+	intentForwardTo     map[string]bool
+	operations          *operations.Map
 	lookupAddr       func(ctx context.Context, addr string) ([]string, error)
 }
 
@@ -144,6 +154,12 @@ func NewServer(cfg Config) *Server {
 			sigForwardTo[h] = true
 		}
 	}
+	intentFwd := make(map[string]bool, len(cfg.IntentForwardTo))
+	for _, s := range cfg.IntentForwardTo {
+		if h := hostOf(s); isService(h) {
+			intentFwd[h] = true
+		}
+	}
 	return &Server{
 		mode:    mode,
 		engine:  cfg.Engine,
@@ -152,14 +168,17 @@ func NewServer(cfg Config) *Server {
 		logger:  logger,
 		logPeer: cfg.LogPeer,
 
-		runTokens:        cfg.RunTokens,
-		runTokenOptional: cfg.RunTokenOptional,
-		forwardTo:        forwardTo,
-		httpSig:          cfg.HTTPSig,
-		httpSigRequired:  cfg.HTTPSigRequired,
-		httpSigForwardTo: sigForwardTo,
-		operations:       cfg.Operations,
-		lookupAddr:       cfg.LookupAddr,
+		runTokens:           cfg.RunTokens,
+		runTokenOptional:    cfg.RunTokenOptional,
+		forwardTo:           forwardTo,
+		httpSig:             cfg.HTTPSig,
+		httpSigRequired:     cfg.HTTPSigRequired,
+		httpSigForwardTo:    sigForwardTo,
+		intentTokens:        cfg.IntentTokens,
+		intentTokenOptional: cfg.IntentTokenOptional,
+		intentForwardTo:     intentFwd,
+		operations:          cfg.Operations,
+		lookupAddr:          cfg.LookupAddr,
 	}
 }
 
@@ -274,6 +293,9 @@ func (s *Server) respond(d policy.Decision, service string) *authv3.CheckRespons
 			ok.HeadersToRemove = append(ok.HeadersToRemove,
 				strings.ToLower(httpsig.HeaderSignature),
 				strings.ToLower(httpsig.HeaderSignatureInput))
+		}
+		if s.intentTokens != nil && !s.intentForwardTo[service] && !s.forwardTo[service] {
+			ok.HeadersToRemove = append(ok.HeadersToRemove, strings.ToLower(intent.HeaderIntent))
 		}
 	}
 	return resp
@@ -412,6 +434,35 @@ func (s *Server) decide(ctx context.Context, t *Translated) policy.Decision {
 			})
 		}
 		return refuse(policy.Decision{RuleIndex: -1}, r)
+	}
+	if s.intentTokens != nil && t.Policy.ToolName != "" {
+		rawIntent := t.Headers.Get(intent.HeaderIntent)
+		if !s.intentTokenOptional || rawIntent != "" {
+			var callerPrincipal, runID string
+			if t.Attestation != nil {
+				callerPrincipal = t.Attestation.Principal
+			}
+			if t.Policy.Run != nil {
+				runID = t.Policy.Run.ID
+			}
+			verified, r := s.intentTokens.Verify(intent.CheckParams{
+				Token:           rawIntent,
+				CallerPrincipal: callerPrincipal,
+				RunID:           runID,
+				Tool:            t.Policy.ToolName,
+				Arguments:       t.Policy.Arguments,
+			})
+			if r != nil {
+				return refuse(policy.Decision{RuleIndex: -1}, r)
+			}
+			t.Policy.Intent = &policy.Intent{
+				ID:       verified.ID,
+				Issuer:   verified.Issuer,
+				Model:    verified.Model,
+				RunID:    verified.RunID,
+				Workload: verified.Workload,
+			}
+		}
 	}
 	decision := s.engine.Evaluate(ctx, t.Policy)
 	if !decision.Allowed {

@@ -39,6 +39,9 @@ spec:
                 httpSignature:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+                intentToken:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
                 integrity:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true

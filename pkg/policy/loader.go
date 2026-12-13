@@ -65,6 +65,14 @@ func LoadProxySpecFromFile(path string) (*v1alpha1.NullfieldPolicySpec, error) {
 	if spec.HTTPSignature != nil && len(spec.HTTPSignature.ForwardTo) > 0 {
 		return nil, fmt.Errorf("policy: httpSignature.forwardTo is enforced by nullfield-extauthz only: the proxy cannot verify destination Service VIPs")
 	}
+	if spec.IntentToken != nil {
+		if len(spec.IntentToken.ForwardTo) > 0 {
+			return nil, fmt.Errorf("policy: intentToken.forwardTo is enforced by nullfield-extauthz only: the proxy cannot verify destination Service VIPs")
+		}
+		if len(spec.IntentToken.Delegates) > 0 {
+			return nil, fmt.Errorf("policy: intentToken.delegates is enforced by nullfield-extauthz only: the proxy has no mesh-attested presenter")
+		}
+	}
 	return spec, nil
 }
 
@@ -83,6 +91,9 @@ func validate(s *v1alpha1.NullfieldPolicySpec) error {
 			if f.set {
 				return fmt.Errorf("rule %d sets %s, which is not enforced; remove it", i, f.name)
 			}
+		}
+		if r.RequireIntent && s.IntentToken == nil {
+			return fmt.Errorf("rule %d sets requireIntent, which requires spec.intentToken", i)
 		}
 		if r.CELExpression != "" {
 			if _, err := compileCEL(r.CELExpression); err != nil {
@@ -153,6 +164,35 @@ func validate(s *v1alpha1.NullfieldPolicySpec) error {
 		for _, svc := range hs.ForwardTo {
 			if !isServiceFQDN(svc) {
 				return fmt.Errorf("httpSignature.forwardTo %q must be a full Service name (name.namespace.svc.<domain>)", svc)
+			}
+		}
+	}
+
+	if it := s.IntentToken; it != nil {
+		if it.JWKSURI == "" || it.Audience == "" {
+			return fmt.Errorf("intentToken needs jwksUri and audience (the trust domain); without either nothing is verified")
+		}
+		for name, d := range map[string]string{"maxLifetime": it.MaxLifetime, "clockSkew": it.ClockSkew} {
+			if _, err := time.ParseDuration(d); d != "" && err != nil {
+				return fmt.Errorf("intentToken.%s: %w", name, err)
+			}
+		}
+		for _, svc := range it.ForwardTo {
+			if !isServiceFQDN(svc) {
+				return fmt.Errorf("intentToken.forwardTo %q must be a full Service name (name.namespace.svc.<domain>)", svc)
+			}
+		}
+		for i, d := range it.Delegates {
+			if !isSPIFFEPrincipal(d.Workload) {
+				return fmt.Errorf("intentToken.delegates[%d].workload %q must be an exact SPIFFE ID (spiffe://<domain>/ns/<ns>/sa/<sa>)", i, d.Workload)
+			}
+			if len(d.For) == 0 {
+				return fmt.Errorf("intentToken.delegates[%d] (%s) must list at least one caller in for", i, d.Workload)
+			}
+			for _, f := range d.For {
+				if !isSPIFFEPattern(f) {
+					return fmt.Errorf("intentToken.delegates[%d].for %q must be a SPIFFE ID or prefix ending in /*", i, f)
+				}
 			}
 		}
 	}

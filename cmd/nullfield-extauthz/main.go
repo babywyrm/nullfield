@@ -35,6 +35,7 @@ import (
 	"github.com/babywyrm/nullfield/pkg/gates"
 	"github.com/babywyrm/nullfield/pkg/httpsig"
 	"github.com/babywyrm/nullfield/pkg/identity"
+	"github.com/babywyrm/nullfield/pkg/intent"
 	"github.com/babywyrm/nullfield/pkg/kube"
 	"github.com/babywyrm/nullfield/pkg/operations"
 	"github.com/babywyrm/nullfield/pkg/policy"
@@ -107,6 +108,16 @@ func main() {
 			"required", spec.HTTPSignature.Required,
 			"forwardTo", sigForwardTo)
 	}
+	it := intentTokens(spec)
+	var intentForwardTo []string
+	if it != nil {
+		intentForwardTo = spec.IntentToken.ForwardTo
+		logger.Info("intent tokens verified",
+			"jwksUri", spec.IntentToken.JWKSURI,
+			"audience", spec.IntentToken.Audience,
+			"optional", spec.IntentToken.Optional,
+			"forwardTo", intentForwardTo)
+	}
 	var ops *operations.Map
 	if dir := os.Getenv("NULLFIELD_OPERATIONS_DIR"); dir != "" {
 		if ops, err = operations.LoadDir(dir); err != nil {
@@ -149,10 +160,13 @@ func main() {
 		RunTokens:         rt,
 		RunTokenOptional:  rt != nil && spec.RunToken.Optional,
 		RunTokenForwardTo: forwardTo,
-		HTTPSig:           hs,
-		HTTPSigRequired:   hs != nil && spec.HTTPSignature.Required,
-		HTTPSigForwardTo:  sigForwardTo,
-		Operations:        ops,
+		HTTPSig:             hs,
+		HTTPSigRequired:     hs != nil && spec.HTTPSignature.Required,
+		HTTPSigForwardTo:    sigForwardTo,
+		IntentTokens:        it,
+		IntentTokenOptional: it != nil && spec.IntentToken.Optional,
+		IntentForwardTo:     intentForwardTo,
+		Operations:          ops,
 		LookupAddr:        net.DefaultResolver.LookupAddr,
 		Audit:             multiAudit,
 		Logger:            logger,
@@ -307,6 +321,27 @@ func httpSignatures(spec *v1alpha1.NullfieldPolicySpec) *httpsig.Verifier {
 		AllowedAlgorithms: hs.Algorithms,
 		MaxAge:            maxAge,
 		ClockSkew:         clockSkew,
+	})
+}
+
+func intentTokens(spec *v1alpha1.NullfieldPolicySpec) *intent.Verifier {
+	it := spec.IntentToken
+	if it == nil {
+		return nil
+	}
+	maxLifetime, _ := time.ParseDuration(it.MaxLifetime)
+	clockSkew, _ := time.ParseDuration(it.ClockSkew)
+	delegates := make([]identity.RunTokenDelegate, len(it.Delegates))
+	for i, d := range it.Delegates {
+		delegates[i] = identity.RunTokenDelegate{Workload: d.Workload, For: d.For}
+	}
+	return intent.NewVerifier(intent.VerifierConfig{
+		JWKSURI:     it.JWKSURI,
+		Audience:    it.Audience,
+		Issuer:      it.Issuer,
+		MaxLifetime: maxLifetime,
+		ClockSkew:   clockSkew,
+		Delegates:   delegates,
 	})
 }
 
