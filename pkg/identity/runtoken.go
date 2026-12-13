@@ -115,7 +115,13 @@ func (v *RunTokenVerifier) Verify(token, workload string) (*Identity, *Run, erro
 }
 
 func (v *RunTokenVerifier) mayPresent(presenter, reqWorkload string) bool {
-	for _, d := range v.delegates {
+	return MayPresent(v.delegates, presenter, reqWorkload)
+}
+
+// MayPresent reports whether presenter is authorized by delegates to present a
+// token issued to reqWorkload.
+func MayPresent(delegates []RunTokenDelegate, presenter, reqWorkload string) bool {
+	for _, d := range delegates {
 		if d.Workload != presenter {
 			continue
 		}

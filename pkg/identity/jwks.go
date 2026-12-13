@@ -33,6 +33,7 @@ type JWKSVerifier struct {
 	maxLifetime   time.Duration
 	bare          bool
 	typ           string
+	now           func() time.Time
 
 	mu       sync.RWMutex
 	keys     map[string]any // kid -> *rsa.PublicKey or *ecdsa.PublicKey
@@ -59,6 +60,8 @@ type JWKSVerifierConfig struct {
 	// Type, when set, is the typ header the token must carry (RFC 8725 §3.11),
 	// so a token minted for one purpose cannot be presented for another.
 	Type string
+	// Now overrides time.Now() for deterministic tests.
+	Now func() time.Time
 }
 
 func NewJWKSVerifier(cfg JWKSVerifierConfig) *JWKSVerifier {
@@ -90,9 +93,17 @@ func NewJWKSVerifier(cfg JWKSVerifierConfig) *JWKSVerifier {
 		maxLifetime:   cfg.MaxLifetime,
 		bare:          cfg.Bare,
 		typ:           cfg.Type,
+		now:           cfg.Now,
 		keys:          make(map[string]any),
 		cacheTTL:     cfg.CacheTTL,
 	}
+}
+
+func (v *JWKSVerifier) currentTime() time.Time {
+	if v.now != nil {
+		return v.now()
+	}
+	return time.Now()
 }
 
 func (v *JWKSVerifier) Verify(r *http.Request) (*Identity, error) {
@@ -107,7 +118,13 @@ func (v *JWKSVerifier) Verify(r *http.Request) (*Identity, error) {
 		return nil, fmt.Errorf("malformed Bearer token")
 	}
 
-	opts := []jwt.ParserOption{jwt.WithLeeway(v.clockSkew), jwt.WithIssuer(v.issuer)}
+	opts := []jwt.ParserOption{jwt.WithLeeway(v.clockSkew)}
+	if v.issuer != "" {
+		opts = append(opts, jwt.WithIssuer(v.issuer))
+	}
+	if v.now != nil {
+		opts = append(opts, jwt.WithTimeFunc(v.now))
+	}
 	// The library checks exp only when present. A lifetime bound needs one.
 	if v.requireExpiry || v.maxLifetime > 0 {
 		opts = append(opts, jwt.WithExpirationRequired())
@@ -264,7 +281,7 @@ func (v *JWKSVerifier) checkLifetime(claims jwt.MapClaims) error {
 	if err != nil || exp == nil {
 		return fmt.Errorf("token has no expiry to bound")
 	}
-	start := time.Now()
+	start := v.currentTime()
 	if iat, err := claims.GetIssuedAt(); err == nil && iat != nil {
 		start = iat.Time
 	}
