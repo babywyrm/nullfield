@@ -1,7 +1,7 @@
 # Continuous Posture and Signed Inference Intent — Design
 
 **Date:** 2026-12-13
-**Status:** Design pending review, implementation pending
+**Status:** Step 1 implemented and verified on k3s + Istio ambient + Tetragon v1.8.0 (`demos/21-tetragon-posture`); Steps 2–4 pending
 **Related:**
 - [`2026-07-26-mesh-native-arbiter.md`](2026-07-26-mesh-native-arbiter.md) — workload, authority, and credential separation
 - [`2026-10-24-fixed-core-edge-adapters.md`](2026-10-24-fixed-core-edge-adapters.md) — shared gate sequence, CEL, `Txn-Token`, operation maps, outward signals

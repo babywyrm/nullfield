@@ -40,3 +40,4 @@ NULLFIELD_SUBSTRATE="k3s 1.34 / Istio 1.30.1 ambient" ./demos/run.sh --tier 3 --
 | 2026-10-25 | 17-run-tokens | 3 | PASS | k3s v1.36.5 / Istio 1.30.1 ambient (brainbox) |
 | 2026-10-25 | 16-mesh-arbiter | 3 | PASS | k3s v1.36.5 / Istio 1.30.1 ambient (brainbox), run after 17 |
 | 2026-12-13 | 16, 17, 18, 19 | 3 | PASS | k3s v1.37.3 / Istio 1.30.1 ambient (brainbox); nullfield 3ac9264, images rebuilt; 17 check 7 (forwardTo, delegates) green |
+| 2026-12-13 | 21-tetragon-posture | 3 | PASS | k3s v1.37.3 / Istio 1.30.1 ambient / Tetragon v1.8.0 (brainbox); checks 1–8 green (observe counterfactual, enforce taint, GatePosture 403, HostTainted K8s Event + signed webhook, controller /admin/posture clear); 16, 17, 18, 19 re-run green after |

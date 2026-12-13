@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"github.com/babywyrm/nullfield/internal/healthprobe"
 	"github.com/babywyrm/nullfield/pkg/controller"
 	"github.com/babywyrm/nullfield/pkg/crdwatcher"
+	"github.com/babywyrm/nullfield/pkg/posture"
 )
 
 func main() {
@@ -39,6 +41,7 @@ func main() {
 	budgets := controller.NewBudgetStore(controller.BudgetLimits{})
 	events := controller.NewEventBuffer(0)
 	sidecars := controller.NewSidecarRegistry()
+	taints := posture.NewStore()
 	alerter := controller.NewAlerter(webhookURL, logger)
 
 	srv := &controller.Server{
@@ -50,12 +53,13 @@ func main() {
 		Logger:   logger,
 	}
 
-	// Background sweep: clean stale budgets and sidecars every 60s.
+	// Background sweep: clean stale budgets, posture taints, and sidecars every 60s.
 	go func() {
 		ticker := time.NewTicker(60 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
 			budgets.Sweep()
+			taints.Sweep()
 			if n := sidecars.Sweep(); n > 0 {
 				logger.Info("swept stale sidecars", "count", n)
 			}
@@ -96,6 +100,7 @@ func main() {
 	}
 	grpcServer := grpc.NewServer()
 	pb.RegisterNullfieldControllerServer(grpcServer, srv)
+	posture.RegisterServer(grpcServer, taints)
 
 	go func() {
 		logger.Info("gRPC server starting", "addr", grpcAddr)
@@ -204,6 +209,7 @@ func main() {
 		}
 		writeJSON(w, sidecars.List())
 	})
+	registerPostureAdmin(adminMux, taints)
 
 	adminServer := &http.Server{
 		Addr:         adminAddr,
@@ -278,4 +284,28 @@ func lastSlash(s string) int {
 		}
 	}
 	return -1
+}
+
+func registerPostureAdmin(mux *http.ServeMux, taints *posture.Store) {
+	mux.HandleFunc("/admin/posture", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, taints.Active())
+	})
+	mux.HandleFunc("/admin/posture/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		rawKey := r.URL.Path[len("/admin/posture/"):]
+		key, err := url.PathUnescape(rawKey)
+		if err != nil || key == "" {
+			http.Error(w, "taint key required", http.StatusBadRequest)
+			return
+		}
+		cleared := taints.Clear(key)
+		writeJSON(w, map[string]any{"key": key, "cleared": cleared})
+	})
 }

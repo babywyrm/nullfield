@@ -67,6 +67,9 @@ func (m *MetricsEmitter) Emit(_ context.Context, event Event) {
 
 	case EventAnomalyVelocity:
 		anomalyAlertsTotal.WithLabelValues("velocity").Inc()
+
+	case EventHostTainted:
+		anomalyAlertsTotal.WithLabelValues("host_tainted").Inc()
 	}
 }
 

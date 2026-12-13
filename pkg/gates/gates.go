@@ -18,17 +18,20 @@ import (
 	"github.com/babywyrm/nullfield/pkg/budget"
 	"github.com/babywyrm/nullfield/pkg/circuit"
 	"github.com/babywyrm/nullfield/pkg/policy"
+	"github.com/babywyrm/nullfield/pkg/posture"
 	"github.com/babywyrm/nullfield/pkg/registry"
 )
 
 // Gate names and reason classes, as they appear on audit events.
 const (
+	GatePosture  = "posture"
 	GateRegistry = "registry"
 	GateCircuit  = "circuit"
 	GateBudget   = "budget"
 	GateAnomaly  = "anomaly"
 	GateRate     = "rate"
 
+	ReasonHostTainted          = "host_tainted"
 	ReasonToolNotRegistered    = "tool_not_registered"
 	ReasonCircuitOpen          = "circuit_open"
 	ReasonBudgetExhausted      = "budget_exhausted"
@@ -42,6 +45,7 @@ const (
 // a rate limit is written in the policy, so with no counter a call it applies
 // to is refused rather than let through uncounted.
 type Gates struct {
+	Posture  *posture.Store
 	Registry *registry.Registry
 	Breaker  *circuit.Breaker
 	Budgets  *budget.Tracker
@@ -112,6 +116,15 @@ type Refusal struct {
 
 // Admit runs the checks that precede policy evaluation.
 func (g Gates) Admit(c Call) *Refusal {
+	if g.Posture != nil {
+		if rec, tainted := g.Posture.Check(c.Subject, c.Session); tainted {
+			return &Refusal{
+				Gate:        GatePosture,
+				ReasonClass: ReasonHostTainted,
+				Reason:      posture.FormatReason(rec),
+			}
+		}
+	}
 	// The registry lists MCP tools. A call that names none could never appear
 	// in it, so absence there says nothing about the call.
 	if g.Registry != nil && c.Tool != "" && !g.Registry.IsRegistered(c.Tool) {

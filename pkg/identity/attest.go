@@ -8,6 +8,8 @@ import "strings"
 const (
 	AttesterMeshSPIFFE = "mesh-spiffe"
 	AttesterMeshHeader = "mesh-header"
+	AttesterTetragon   = "tetragon-ebpf"
+	AttesterTeleport   = "teleport"
 	AttesterNone       = "none"
 )
 
@@ -107,3 +109,46 @@ func (MeshHeaderAttester) Attest(principal string) (*Attestation, bool) {
 	att.Attester = AttesterMeshHeader
 	return att, true
 }
+
+// TetragonAttester derives workload identity from kernel event pod metadata
+// joined against the pod's Kubernetes ServiceAccount.
+type TetragonAttester struct{}
+
+func (TetragonAttester) Name() string { return AttesterTetragon }
+
+func (TetragonAttester) Attest(principal string) (*Attestation, bool) {
+	att, ok := (MeshAttester{}).Attest(principal)
+	if !ok {
+		return nil, false
+	}
+	att.Attester = AttesterTetragon
+	return att, true
+}
+
+// TeleportAttester derives workload identity from Teleport Machine ID SPIFFE
+// URIs, either Kubernetes-shaped (`spiffe://<domain>/ns/<ns>/sa/<sa>`) or
+// bot-shaped (`spiffe://<domain>/bot/<bot-name>`).
+type TeleportAttester struct{}
+
+func (TeleportAttester) Name() string { return AttesterTeleport }
+
+func (TeleportAttester) Attest(principal string) (*Attestation, bool) {
+	if att, ok := (MeshAttester{}).Attest(principal); ok {
+		att.Attester = AttesterTeleport
+		return att, true
+	}
+	if principal == "" {
+		return nil, false
+	}
+	parts := strings.Split(strings.TrimPrefix(principal, "spiffe://"), "/")
+	if len(parts) != 3 || parts[1] != "bot" || parts[0] == "" || parts[2] == "" {
+		return nil, false
+	}
+	return &Attestation{
+		Principal:      principal,
+		TrustDomain:    parts[0],
+		ServiceAccount: parts[2],
+		Attester:       AttesterTeleport,
+	}, true
+}
+

@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,10 +32,13 @@ import (
 	"github.com/babywyrm/nullfield/pkg/extauthz"
 	"github.com/babywyrm/nullfield/pkg/gates"
 	"github.com/babywyrm/nullfield/pkg/identity"
+	"github.com/babywyrm/nullfield/pkg/kube"
 	"github.com/babywyrm/nullfield/pkg/operations"
 	"github.com/babywyrm/nullfield/pkg/policy"
+	"github.com/babywyrm/nullfield/pkg/posture"
 	"github.com/babywyrm/nullfield/pkg/registry"
 	"github.com/babywyrm/nullfield/pkg/signals"
+	"github.com/babywyrm/nullfield/pkg/tetragon"
 )
 
 var version = "dev"
@@ -68,16 +72,19 @@ func main() {
 		os.Exit(1)
 	}
 
-	if g.Breaker != nil {
-		// ponytail: Sweep only drops runs past twice maxSessionDuration, so a
-		// calls-only limit keeps one small entry per run until restart. Bound it
-		// by token expiry if run volume makes that matter.
-		go func() {
-			for range time.Tick(time.Minute) {
+	// ponytail: Sweep only drops runs past twice maxSessionDuration, so a
+	// calls-only limit keeps one small entry per run until restart. Bound it
+	// by token expiry if run volume makes that matter.
+	go func() {
+		for range time.Tick(time.Minute) {
+			if g.Breaker != nil {
 				g.Breaker.Sweep()
 			}
-		}()
-	}
+			if g.Posture != nil {
+				g.Posture.Sweep()
+			}
+		}
+	}()
 
 	rt := runTokens(spec)
 	var forwardTo []string
@@ -108,25 +115,31 @@ func main() {
 	}
 
 	sinks, err := signals.FromEnv(logger, signals.Options{
-		Emits:      []audit.EventType{audit.EventCircuitTripped, audit.EventArbiterDecision, audit.EventAnomalyVelocity},
-		KubeEvents: true,
+		Emits:        []audit.EventType{audit.EventCircuitTripped, audit.EventArbiterDecision, audit.EventAnomalyVelocity, audit.EventHostTainted},
+		DefaultTypes: []audit.EventType{audit.EventCircuitTripped, audit.EventHostTainted},
+		KubeEvents:   true,
 	})
 	if err != nil {
 		logger.Error("signals", "error", err)
 		os.Exit(1)
 	}
 	emitters = append(emitters, sinks...)
+	multiAudit := audit.NewMultiEmitter(emitters...)
+	engine := policy.NewRuleEngine(spec.Rules)
+
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
 
 	server := extauthz.NewServer(extauthz.Config{
 		Mode:              mode,
-		Engine:            policy.NewRuleEngine(spec.Rules),
+		Engine:            engine,
 		Gates:             g,
 		RunTokens:         rt,
 		RunTokenOptional:  rt != nil && spec.RunToken.Optional,
 		RunTokenForwardTo: forwardTo,
 		Operations:        ops,
 		LookupAddr:        net.DefaultResolver.LookupAddr,
-		Audit:             audit.NewMultiEmitter(emitters...),
+		Audit:             multiAudit,
 		Logger:            logger,
 		LogPeer:           os.Getenv("NULLFIELD_EXTAUTHZ_LOG_PEER") == "true",
 	})
@@ -148,11 +161,36 @@ func main() {
 	healthSrv.SetServingStatus("", healthv1.HealthCheckResponse_SERVING)
 	healthv1.RegisterHealthServer(grpcServer, healthSrv)
 
+	ctrlAddr := os.Getenv("NULLFIELD_POSTURE_CONTROLLER_ADDR")
+	if ctrlAddr == "" {
+		ctrlAddr = cfg.ControllerAddr
+	}
+	var ctrlOpts posture.ClientOptions
+	if ctrlAddr != "" {
+		ctrlOpts, err = posture.ClientOptionsFromEnv("NULLFIELD_CONTROLLER", logger)
+		if err != nil {
+			logger.Error("controller TLS", "error", err)
+			os.Exit(1)
+		}
+		if err := startPostureMirror(rootCtx, ctrlAddr, g.Posture, healthSrv, ctrlOpts, logger); err != nil {
+			logger.Error("posture mirror", "addr", ctrlAddr, "error", err)
+			os.Exit(1)
+		}
+	}
+
+	if tetragonAddr := os.Getenv("NULLFIELD_TETRAGON_ADDR"); tetragonAddr != "" {
+		if err := startTetragonConsumer(rootCtx, tetragonAddr, mode, engine, g, multiAudit, ctrlAddr, ctrlOpts, logger); err != nil {
+			logger.Error("tetragon consumer", "addr", tetragonAddr, "error", err)
+			os.Exit(1)
+		}
+	}
+
 	go func() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		<-sig
 		logger.Info("shutting down")
+		rootCancel()
 		healthSrv.SetServingStatus("", healthv1.HealthCheckResponse_NOT_SERVING)
 		grpcServer.GracefulStop()
 	}()
@@ -225,7 +263,10 @@ func runTokens(spec *v1alpha1.NullfieldPolicySpec) *identity.RunTokenVerifier {
 // the policy declares: the environment default ends a session after 5m,
 // which would cut off a long run nobody asked to limit.
 func buildGates(spec *v1alpha1.NullfieldPolicySpec, logger *slog.Logger) (gates.Gates, error) {
-	g := gates.Gates{Rates: gates.NewRates()}
+	g := gates.Gates{
+		Rates:   gates.NewRates(),
+		Posture: posture.NewStore(),
+	}
 
 	if cb := spec.CircuitBreaker; spec.RunToken != nil && (cb.MaxToolCallsPerSession > 0 || cb.MaxSessionDuration > 0) {
 		g.Breaker = circuit.New(cb.MaxToolCallsPerSession, cb.MaxSessionDuration)
@@ -265,4 +306,149 @@ func buildGates(spec *v1alpha1.NullfieldPolicySpec, logger *slog.Logger) (gates.
 			"velocityThreshold", a.Velocity.Threshold, "alertAction", a.Velocity.AlertAction)
 	}
 	return g, nil
+}
+
+// startPostureMirror keeps the gRPC health check NOT_SERVING until the initial
+// WatchTaints snapshot completes, so a newly scheduled ext_authz replica on a
+// multi-node cluster never admits calls for an already-tainted principal.
+func startPostureMirror(
+	ctx context.Context,
+	ctrlAddr string,
+	store *posture.Store,
+	healthSrv *health.Server,
+	opts posture.ClientOptions,
+	logger *slog.Logger,
+) error {
+	healthSrv.SetServingStatus("", healthv1.HealthCheckResponse_NOT_SERVING)
+	mirror, err := posture.NewMirror(ctrlAddr, store, opts)
+	if err != nil {
+		return err
+	}
+	go mirror.Run(ctx)
+	go func() {
+		if err := mirror.WaitReady(ctx); err != nil {
+			return
+		}
+		healthSrv.SetServingStatus("", healthv1.HealthCheckResponse_SERVING)
+		logger.Info("posture mirror initial snapshot synced; serving", "controller", ctrlAddr)
+	}()
+	return nil
+}
+
+func startTetragonConsumer(
+	ctx context.Context,
+	addr string,
+	extMode extauthz.Mode,
+	engine policy.Engine,
+	g gates.Gates,
+	auditEmitter audit.Emitter,
+	ctrlAddr string,
+	ctrlOpts posture.ClientOptions,
+	logger *slog.Logger,
+) error {
+	tlsCfg, err := posture.LoadMTLSConfig(
+		os.Getenv("NULLFIELD_TETRAGON_TLS_CERT"),
+		os.Getenv("NULLFIELD_TETRAGON_TLS_KEY"),
+		os.Getenv("NULLFIELD_TETRAGON_TLS_CA"),
+		os.Getenv("NULLFIELD_TETRAGON_TLS_SERVER_NAME"),
+	)
+	if err != nil {
+		return err
+	}
+	if err := tetragon.ValidateAddr(addr, tlsCfg); err != nil {
+		return err
+	}
+
+	tetMode := tetragon.ModeObserve
+	switch os.Getenv("NULLFIELD_TETRAGON_MODE") {
+	case string(tetragon.ModeEnforce):
+		tetMode = tetragon.ModeEnforce
+	case string(tetragon.ModeObserve):
+		tetMode = tetragon.ModeObserve
+	case "":
+		if extMode == extauthz.ModeEnforce {
+			tetMode = tetragon.ModeEnforce
+		}
+	default:
+		logger.Warn("unrecognised NULLFIELD_TETRAGON_MODE, defaulting to observe",
+			"configured", os.Getenv("NULLFIELD_TETRAGON_MODE"))
+	}
+
+	taintTTL := posture.DefaultTTL
+	if raw := os.Getenv("NULLFIELD_TAINT_TTL"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return fmt.Errorf("invalid NULLFIELD_TAINT_TTL %q: %w", raw, err)
+		}
+		taintTTL = d
+	}
+
+	trustDomain := os.Getenv("NULLFIELD_TRUST_DOMAIN")
+	if trustDomain == "" {
+		trustDomain = "cluster.local"
+	}
+	var resolver tetragon.Resolver
+	if kcfg, err := kube.InCluster(); err == nil {
+		if kc, err := kube.New(kcfg); err == nil {
+			resolver = tetragon.NewPodResolver(kc, trustDomain)
+		} else {
+			logger.Warn("in-cluster kube client init failed; Tetragon pod SA resolution disabled", "error", err)
+		}
+	} else {
+		logger.Warn("in-cluster kube config unavailable; Tetragon pod SA resolution disabled", "error", err)
+	}
+
+	var onTaint func(context.Context, posture.Record)
+	if ctrlAddr != "" {
+		rep, err := posture.NewReporter(ctrlAddr, ctrlOpts)
+		if err != nil {
+			return err
+		}
+		go func() {
+			<-ctx.Done()
+			_ = rep.Close()
+		}()
+		onTaint = func(c context.Context, r posture.Record) {
+			rc, cancel := context.WithTimeout(c, 3*time.Second)
+			defer cancel()
+			if err := rep.ReportTaint(rc, r); err != nil {
+				logger.Warn("report taint to controller failed", "key", r.Key, "error", err)
+			}
+		}
+	}
+
+	consumer := tetragon.NewConsumer(tetragon.Config{
+		Mode:            tetMode,
+		Engine:          engine,
+		Gates:           g,
+		Posture:         g.Posture,
+		TaintTTL:        taintTTL,
+		Resolver:        resolver,
+		Audit:           auditEmitter,
+		Logger:          logger,
+		AllowNamespaces: splitCSV(os.Getenv("NULLFIELD_TETRAGON_ALLOW_NAMESPACES")),
+		DenyNamespaces:  splitCSV(os.Getenv("NULLFIELD_TETRAGON_DENY_NAMESPACES")),
+		OnTaint:         onTaint,
+	})
+	logger.Info("tetragon posture consumer enabled",
+		"addr", addr, "mode", tetMode, "taintTTL", taintTTL, "trustDomain", trustDomain)
+	go func() {
+		if err := consumer.Run(ctx, addr, tlsCfg); err != nil {
+			logger.Error("tetragon consumer stopped", "error", err)
+		}
+	}()
+	return nil
+}
+
+func splitCSV(s string) []string {
+	if s == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

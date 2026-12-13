@@ -10,6 +10,25 @@ them silent, which is the argument for the exercise.
 
 ### Added
 
+- **Continuous host posture via Cilium Tetragon** (`pkg/posture`,
+  `pkg/tetragon`, `internal/tetragonpb`, `cmd/nullfield-tetragon`). Pod-scoped
+  kernel `PROCESS_EXEC` (`Transport: "D"`, including `in_init_tree` for
+  `kubectl exec` detection), file kprobes (`Transport: "C"`), and socket
+  kprobes (`Transport: "B"`) stream over Tetragon's node-local Unix socket
+  through a zero-dependency `protowire` client, resolve `(namespace, pod, uid)`
+  to an attested SPIFFE ServiceAccount (`attester: tetragon-ebpf`,
+  `TeleportAttester` also added for `attester: teleport`), and evaluate against
+  the existing CEL `policy.Engine`. `observe` mode logs `counterfactual: DENY`;
+  `enforce` mode taints the run and workload principal (`GatePosture`,
+  `reason_class: host_tainted`), emits a deduplicated `host.tainted` signal
+  (`reason=HostTainted` Kubernetes Event and HMAC-signed webhook), and syncs
+  across multi-node clusters (EKS, GKE, AKS, k3s) via `nullfield-controller`
+  `PostureSync` (`ReportTaint`, `ClearTaint`, `WatchTaints`, plus
+  `GET`/`DELETE /admin/posture`). `nullfield-extauthz` stays `NOT_SERVING`
+  until its initial `WatchTaints` snapshot syncs and retains unexpired taints
+  across controller disconnects. Validated end-to-end in
+  [`demos/21-tetragon-posture/`](demos/21-tetragon-posture/) ([docs](docs/posture.md)).
+
 - **Run tokens across MCP servers you own** (`runToken.forwardTo`,
   `runToken.delegates`). By default `ext_authz` strips `Txn-Token` on allow
   and requires `req_wl` to equal the immediate caller, which ended a run at

@@ -230,4 +230,24 @@ func TestSignalsAskedForAndNotBuildableRefuseToStart(t *testing.T) {
 			t.Fatalf("sinks = %d, err = %v", len(sinks), err)
 		}
 	})
+	t.Run("default types override for host.tainted emitter", func(t *testing.T) {
+		secret := filepath.Join(t.TempDir(), "secret")
+		if err := os.WriteFile(secret, []byte("k\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("NULLFIELD_SIGNAL_WEBHOOK_URL", "https://controller/hook")
+		t.Setenv("NULLFIELD_SIGNAL_WEBHOOK_SECRET_FILE", secret)
+		hostOpts := Options{
+			Emits:        []audit.EventType{audit.EventHostTainted, audit.EventArbiterDecision},
+			DefaultTypes: []audit.EventType{audit.EventHostTainted},
+			KubeEvents:   true,
+		}
+		sinks, err := FromEnv(quiet, hostOpts)
+		if err != nil || len(sinks) != 1 {
+			t.Fatalf("sinks = %d, err = %v", len(sinks), err)
+		}
+		if r := reason(audit.EventHostTainted); r != "HostTainted" {
+			t.Fatalf("reason(host.tainted) = %q, want HostTainted", r)
+		}
+	})
 }

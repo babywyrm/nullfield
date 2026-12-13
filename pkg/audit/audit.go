@@ -26,6 +26,7 @@ const (
 	EventInspectionRedact  EventType = "inspection.redact"
 	EventToolDrift         EventType = "tool.drift"
 	EventToolRugPull       EventType = "tool.rug_pull"
+	EventHostTainted       EventType = "host.tainted"
 
 	// EventArbiterDecision is a decision reached by the ext_authz decision
 	// service. It is deliberately distinct from tool.allowed and tool.denied,

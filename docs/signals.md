@@ -23,8 +23,9 @@ the binary emits. Any other value refuses to start.
 
 | Binary | Selectable |
 |---|---|
-| `nullfield-extauthz` | `circuit.tripped`, `arbiter.decision` (every decision; high volume), `anomaly.velocity` |
-| `nullfield` | `circuit.tripped`, `tool.denied`, `anomaly.velocity`, `identity.failed`, `hold.created` |
+| `nullfield-extauthz` | `circuit.tripped` (default), `host.tainted` (default), `arbiter.decision` (every decision; high volume), `anomaly.velocity` |
+| `nullfield-tetragon` | `host.tainted` (default), `arbiter.decision`, `anomaly.velocity` |
+| `nullfield` | `circuit.tripped` (default), `tool.denied`, `anomaly.velocity`, `identity.failed`, `hold.created` |
 
 On ext_authz the event carries `run_id` and the attested
 `workload_principal`; on the proxy, `session_id` and `identity`.

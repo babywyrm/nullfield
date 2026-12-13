@@ -137,3 +137,42 @@ func TestThePeerPrincipalHeaderNameIsPinned(t *testing.T) {
 		t.Errorf("PeerPrincipalHeader = %q; the EnvoyFilter writes x-nullfield-peer-principal", PeerPrincipalHeader)
 	}
 }
+
+func TestTetragonAttesterReportsKernelProvenance(t *testing.T) {
+	var a WorkloadAttester = TetragonAttester{}
+	if a.Name() != AttesterTetragon {
+		t.Fatalf("Name() = %q, want %q", a.Name(), AttesterTetragon)
+	}
+	const p = "spiffe://cluster.local/ns/camazotz/sa/brain-gateway"
+	att, ok := a.Attest(p)
+	if !ok {
+		t.Fatal("TetragonAttester rejected valid SPIFFE principal")
+	}
+	if att.Attester != AttesterTetragon || att.Namespace != "camazotz" || att.ServiceAccount != "brain-gateway" {
+		t.Fatalf("att = %+v", att)
+	}
+	if _, ok := a.Attest("malformed"); ok {
+		t.Fatal("TetragonAttester accepted malformed principal")
+	}
+}
+
+func TestTeleportAttesterParsesSpiffeAndBotPrincipals(t *testing.T) {
+	var a WorkloadAttester = TeleportAttester{}
+	if a.Name() != AttesterTeleport {
+		t.Fatalf("Name() = %q, want %q", a.Name(), AttesterTeleport)
+	}
+	att, ok := a.Attest("spiffe://teleport.local/ns/agents/sa/tbot-runner")
+	if !ok || att.Attester != AttesterTeleport || att.Namespace != "agents" || att.ServiceAccount != "tbot-runner" {
+		t.Fatalf("k8s spiffe att = %+v, ok=%v", att, ok)
+	}
+	bot, ok := a.Attest("spiffe://teleport.local/bot/ci-deployer")
+	if !ok || bot.Attester != AttesterTeleport || bot.TrustDomain != "teleport.local" || bot.ServiceAccount != "ci-deployer" {
+		t.Fatalf("bot spiffe att = %+v, ok=%v", bot, ok)
+	}
+	for _, bad := range []string{"", "spiffe://teleport.local/bot/", "spiffe:///bot/x", "spiffe://teleport.local/bot/a/b"} {
+		if got, ok := a.Attest(bad); ok {
+			t.Errorf("TeleportAttester(%q) succeeded with %+v, want failure", bad, got)
+		}
+	}
+}
+

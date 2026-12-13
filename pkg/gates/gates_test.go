@@ -9,6 +9,7 @@ import (
 	"github.com/babywyrm/nullfield/pkg/budget"
 	"github.com/babywyrm/nullfield/pkg/circuit"
 	"github.com/babywyrm/nullfield/pkg/policy"
+	"github.com/babywyrm/nullfield/pkg/posture"
 	"github.com/babywyrm/nullfield/pkg/registry"
 )
 
@@ -214,3 +215,23 @@ func TestARateRefusedCallIsNotChargedToItsBudget(t *testing.T) {
 		t.Fatalf("the rate-refused call consumed the budget: %+v", r)
 	}
 }
+
+func TestAdmitRefusesTaintedSubjectOrSessionBeforeRegistryAndPolicy(t *testing.T) {
+	ps := posture.NewStore()
+	ps.Taint(posture.Record{
+		Key:    posture.PrincipalKey("spiffe://cluster.local/ns/demo/sa/agent"),
+		Reason: "execve /bin/sh denied",
+	})
+	ps.Taint(posture.Record{
+		Key:    posture.RunKey("run-tainted"),
+		Reason: "opened serviceaccount token",
+	})
+
+	// Registry is empty: if Registry ran before Posture, an unregistered tool
+	// would report GateRegistry instead of GatePosture.
+	g := Gates{Posture: ps, Registry: registry.New()}
+	wantRefusal(t, g.Admit(Call{Subject: "spiffe://cluster.local/ns/demo/sa/agent", Tool: "unregistered"}), GatePosture, ReasonHostTainted)
+	wantRefusal(t, g.Admit(Call{Session: "run-tainted", Tool: "unregistered"}), GatePosture, ReasonHostTainted)
+	wantRefusal(t, g.Admit(Call{Subject: "spiffe://cluster.local/ns/demo/sa/clean", Tool: "unregistered"}), GateRegistry, ReasonToolNotRegistered)
+}
+

@@ -1,13 +1,21 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 
 	v1alpha1 "github.com/babywyrm/nullfield/api/v1alpha1"
+	"github.com/babywyrm/nullfield/pkg/posture"
 )
 
 func TestBuildGatesRegistry(t *testing.T) {
@@ -114,3 +122,77 @@ func TestEnforceModeRefusesAPolicyWithScopeOrInspectionItCannotPerform(t *testin
 		})
 	}
 }
+
+func TestPostureMirrorHoldsHealthNotServingUntilSnapshotSyncs(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	g, err := buildGates(&v1alpha1.NullfieldPolicySpec{}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Posture == nil {
+		t.Fatal("buildGates left Posture nil")
+	}
+
+	// Allocate port first without serving yet, proving health stays NOT_SERVING
+	// before initial snapshot completes.
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := lis.Addr().String()
+	_ = lis.Close()
+
+	healthSrv := health.NewServer()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := startPostureMirror(ctx, addr, g.Posture, healthSrv, posture.ClientOptions{
+		Insecure:       true,
+		InitialBackoff: 20 * time.Millisecond,
+		Logger:         logger,
+	}, logger); err != nil {
+		t.Fatalf("startPostureMirror: %v", err)
+	}
+
+	chk, err := healthSrv.Check(ctx, &healthv1.HealthCheckRequest{})
+	if err != nil || chk.Status != healthv1.HealthCheckResponse_NOT_SERVING {
+		t.Fatalf("health before controller snapshot = %v (err=%v), want NOT_SERVING", chk, err)
+	}
+
+	// Now bring controller up with an existing taint and verify ext_authz syncs
+	// the taint BEFORE flipping health to SERVING.
+	ctrlStore := posture.NewStore()
+	ctrlStore.Taint(posture.Record{
+		Key:       posture.PrincipalKey("spiffe://cluster.local/ns/agents/sa/tainted"),
+		Principal: "spiffe://cluster.local/ns/agents/sa/tainted",
+		Reason:    "pre-existing taint",
+		TaintedAt: time.Now(),
+		ExpiresAt: time.Now().Add(5 * time.Minute),
+	})
+	lis2, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis2.Close()
+	srv := grpc.NewServer()
+	posture.RegisterServer(srv, ctrlStore)
+	go srv.Serve(lis2)
+	defer srv.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		c, _ := healthSrv.Check(ctx, &healthv1.HealthCheckRequest{})
+		if c != nil && c.Status == healthv1.HealthCheckResponse_SERVING {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	chk, _ = healthSrv.Check(ctx, &healthv1.HealthCheckRequest{})
+	if chk == nil || chk.Status != healthv1.HealthCheckResponse_SERVING {
+		t.Fatalf("health after controller snapshot = %v, want SERVING", chk)
+	}
+	if _, tainted := g.Posture.Check("spiffe://cluster.local/ns/agents/sa/tainted", ""); !tainted {
+		t.Fatal("SERVING flipped before pre-existing taint reached g.Posture")
+	}
+}
+

@@ -230,6 +230,9 @@ type Options struct {
 	// Emits lists the event types the binary produces; NULLFIELD_SIGNAL_EVENTS
 	// may select only from these.
 	Emits []audit.EventType
+	// DefaultTypes overrides the default [circuit.tripped] selection when
+	// NULLFIELD_SIGNAL_EVENTS is unset.
+	DefaultTypes []audit.EventType
 	// KubeEvents is whether the binary may record Kubernetes Events. Only one
 	// with an attested caller and its own service account should: Events
 	// carry no creator, so a sidecar sharing the agent's account would let
@@ -246,6 +249,9 @@ func FromEnv(logger *slog.Logger, opts Options) ([]audit.Emitter, error) {
 		emits[t] = true
 	}
 	types := []audit.EventType{audit.EventCircuitTripped}
+	if len(opts.DefaultTypes) > 0 {
+		types = append([]audit.EventType(nil), opts.DefaultTypes...)
+	}
 	if v := os.Getenv("NULLFIELD_SIGNAL_EVENTS"); v != "" {
 		types = nil
 		for _, t := range strings.Split(v, ",") {

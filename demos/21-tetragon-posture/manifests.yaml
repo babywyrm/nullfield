@@ -1,0 +1,245 @@
+# Continuous posture demo manifests (multi-node topology: nullfield-tetragon
+# DaemonSet -> nullfield-controller PostureSync -> nullfield-extauthz Mirror).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nullfield-extauthz-policy
+  namespace: nullfield-mesh-demo
+data:
+  policy.yaml: |
+    apiVersion: nullfield.io/v1alpha1
+    kind: NullfieldPolicy
+    metadata:
+      name: tetragon-posture-demo
+    spec:
+      rules:
+        - id: deny-shell-exec
+          action: DENY
+          celExpression: 'request.transport == "D" && request.arguments.in_init_tree == false && request.target in ["/bin/sh", "/bin/bash", "/bin/ash", "/bin/busybox"]'
+          reason: "interactive shell spawned outside container init tree"
+        - id: allow-init-and-curl
+          action: ALLOW
+          celExpression: 'request.transport == "D"'
+        - id: allow-echo
+          action: ALLOW
+          mcpMethod: tools/call
+          toolNames: [echo]
+        - id: deny-other-tools
+          action: DENY
+          mcpMethod: tools/call
+          toolNames: ["*"]
+      audit:
+        logLevel: FULL
+
+  tools.yaml: |
+    apiVersion: nullfield.io/v1alpha1
+    kind: ToolRegistry
+    metadata:
+      name: tetragon-posture-tools
+    tools:
+      - name: echo
+        description: Echoes back the input
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullfield-controller
+  namespace: nullfield-mesh-demo
+  labels:
+    app: nullfield-controller
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nullfield-controller
+  template:
+    metadata:
+      labels:
+        app: nullfield-controller
+    spec:
+      containers:
+        - name: controller
+          image: ghcr.io/babywyrm/nullfield-controller:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: health, containerPort: 9091}
+            - {name: grpc, containerPort: 9092}
+            - {name: admin, containerPort: 9093}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 9091
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+---
+# Off the waypoint so gRPC PostureSync and /admin/posture use L4 HBONE mTLS
+# directly without passing through the MCP L7 waypoint arbiter.
+apiVersion: v1
+kind: Service
+metadata:
+  name: nullfield-controller
+  namespace: nullfield-mesh-demo
+  labels:
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: nullfield-controller
+  ports:
+    - {name: grpc, port: 9092, targetPort: 9092, appProtocol: grpc}
+    - {name: admin, port: 9093, targetPort: 9093}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nullfield-tetragon
+  namespace: nullfield-mesh-demo
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nullfield-tetragon
+  namespace: nullfield-mesh-demo
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nullfield-tetragon
+  namespace: nullfield-mesh-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nullfield-tetragon
+subjects:
+  - kind: ServiceAccount
+    name: nullfield-tetragon
+    namespace: nullfield-mesh-demo
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: nullfield-tetragon
+  namespace: nullfield-mesh-demo
+  labels:
+    app: nullfield-tetragon
+spec:
+  selector:
+    matchLabels:
+      app: nullfield-tetragon
+  template:
+    metadata:
+      labels:
+        app: nullfield-tetragon
+    spec:
+      serviceAccountName: nullfield-tetragon
+      containers:
+        - name: tetragon-adapter
+          image: ghcr.io/babywyrm/nullfield-tetragon:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: NULLFIELD_TETRAGON_ADDR, value: "unix:///var/run/tetragon/tetragon.sock"}
+            - {name: NULLFIELD_TETRAGON_MODE, value: "observe"}
+            - {name: NULLFIELD_TETRAGON_ALLOW_NAMESPACES, value: "nullfield-mesh-demo"}
+            - {name: NULLFIELD_POLICY_PATH, value: "/etc/nullfield/policy.yaml"}
+            - {name: NULLFIELD_CONTROLLER_ADDR, value: "nullfield-controller:9092"}
+            - {name: NULLFIELD_SIGNAL_KUBE_EVENTS, value: "true"}
+            - {name: NULLFIELD_SIGNAL_WEBHOOK_URL, value: "http://signal-receiver/hook"}
+            - {name: NULLFIELD_SIGNAL_WEBHOOK_SECRET_FILE, value: "/etc/nullfield-signal/secret"}
+          ports:
+            - {name: health, containerPort: 9192}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 9192
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          volumeMounts:
+            - {name: tetragon-sock, mountPath: /var/run/tetragon}
+            - {name: policy, mountPath: /etc/nullfield, readOnly: true}
+            - {name: signal-secret, mountPath: /etc/nullfield-signal, readOnly: true}
+          securityContext:
+            # Tetragon creates /var/run/tetragon/tetragon.sock mode 0600 uid 0.
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: tetragon-sock
+          hostPath:
+            path: /var/run/tetragon
+            type: Directory
+        - name: policy
+          configMap:
+            name: nullfield-extauthz-policy
+        - name: signal-secret
+          secret:
+            secretName: signal-webhook
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: signal-receiver
+  namespace: nullfield-mesh-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: signal-receiver
+  template:
+    metadata:
+      labels:
+        app: signal-receiver
+    spec:
+      containers:
+        - name: receiver
+          image: python:3.13-alpine
+          command: ["python", "-u", "/app/receiver.py"]
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - {name: app, mountPath: /app, readOnly: true}
+            - {name: secret, mountPath: /etc/signal, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: app
+          configMap: {name: signal-receiver}
+        - name: secret
+          secret: {secretName: signal-webhook}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: signal-receiver
+  namespace: nullfield-mesh-demo
+  labels:
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: signal-receiver
+  ports:
+    - port: 80
+      targetPort: 8080
