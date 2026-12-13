@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"time"
 )
@@ -50,7 +53,61 @@ func main() {
 		addr = ":8080"
 	}
 
+	var ollamaProxy *httputil.ReverseProxy
+	var ollamaHost string
+	if raw := os.Getenv("OLLAMA_UPSTREAM"); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil {
+			logger.Error("invalid OLLAMA_UPSTREAM", "error", err)
+			os.Exit(1)
+		}
+		ollamaHost = u.Host
+		ollamaProxy = httputil.NewSingleHostReverseProxy(u)
+	}
+
 	mux := http.NewServeMux()
+	handleInference := func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		// Presence booleans only — never log header values.
+		logger.Info("received_inference",
+			"path", r.URL.Path,
+			"txn_token", r.Header.Get("Txn-Token") != "",
+			"signature", r.Header.Get("Signature") != "",
+			"signature_input", r.Header.Get("Signature-Input") != "",
+		)
+		if ollamaProxy != nil {
+			r.Host = ollamaHost
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			r.ContentLength = int64(len(body))
+			ollamaProxy.ServeHTTP(w, r)
+			return
+		}
+		var payload struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		if payload.Model == "" {
+			payload.Model = "echo-model"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "chatcmpl-echo",
+			"object":  "chat.completion",
+			"created": time.Now().Unix(),
+			"model":   payload.Model,
+			"choices": []map[string]any{{
+				"index":         0,
+				"message":       map[string]string{"role": "assistant", "content": "OK"},
+				"finish_reason": "stop",
+			}},
+		})
+	}
+	mux.HandleFunc("/v1/chat/completions", handleInference)
+	mux.HandleFunc("/api/chat", handleInference)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if err != nil {

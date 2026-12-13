@@ -10,6 +10,26 @@ them silent, which is the argument for the exercise.
 
 ### Added
 
+- **Gateway-agnostic signed inference (`Transport E`) and unified arbiter/Tetragon metrics**
+  (`pkg/inference`, `pkg/httpsig`, `pkg/identity`, `pkg/extauthz`, `pkg/proxy`,
+  `pkg/audit`). Parses OpenAI (`/v1/chat/completions`, `/v1/responses`,
+  `/v1/completions`, Azure deployments), Anthropic (`/v1/messages`), native
+  Ollama (`/api/chat`, `/api/generate`), and AWS Bedrock Converse
+  (`/model/{id}/converse*`) payloads into `Transport: "E"` CEL arguments
+  (`model`, `stream`, `tool_names`, `max_tokens`), and verifies RFC 9530
+  `Content-Digest` plus RFC 9421 `Signature` (`ed25519`, `ecdsa-p256-sha256`)
+  with RFC 7800 `Txn-Token` `cnf.jkt` proof-of-possession key binding, bounded
+  nonce replay protection, and upstream header stripping. Works identically on
+  Istio ambient waypoints, Envoy AI Gateway, bare Envoy (`nullfield-extauthz`),
+  and standalone `nullfield` HTTP reverse proxies with no Envoy or service mesh,
+  sharing `perSession` run budgets across `Transport E` LLM completions and
+  `Transport A` MCP `tools/call`. Exposes `nullfield_arbiter_decisions_total`
+  and readiness-synced `/metrics` (`:9192/metrics` on `nullfield-extauthz` and
+  `nullfield-tetragon`, `:9091/metrics` on `nullfield` and
+  `nullfield-controller`) alongside Cilium Tetragon (`:2112/metrics`).
+  Validated end-to-end in [`demos/22-signed-inference/`](demos/22-signed-inference/)
+  ([docs](docs/signed-inference.md)).
+
 - **Continuous host posture via Cilium Tetragon** (`pkg/posture`,
   `pkg/tetragon`, `internal/tetragonpb`, `cmd/nullfield-tetragon`). Pod-scoped
   kernel `PROCESS_EXEC` (`Transport: "D"`, including `in_init_tree` for

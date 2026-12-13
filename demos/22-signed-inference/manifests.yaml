@@ -1,0 +1,85 @@
+# Direct Service to mcp-echo bypassing the ambient waypoint so the standalone
+# nullfield reverse proxy can prove identical HTTP signature + Transport E
+# inference mediation with no Envoy and no service mesh in the path.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-echo-direct
+  namespace: nullfield-mesh-demo
+  labels:
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: mcp-echo
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      appProtocol: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullfield-standalone-proxy
+  namespace: nullfield-mesh-demo
+  labels:
+    app: nullfield-standalone-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nullfield-standalone-proxy
+  template:
+    metadata:
+      labels:
+        app: nullfield-standalone-proxy
+        istio.io/dataplane-mode: none
+    spec:
+      containers:
+        - name: nullfield
+          image: ghcr.io/babywyrm/nullfield:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: proxy, containerPort: 9090}
+            - {name: admin, containerPort: 9091}
+          env:
+            - {name: NULLFIELD_LISTEN_ADDR, value: ":9090"}
+            - {name: NULLFIELD_ADMIN_ADDR, value: ":9091"}
+            - {name: NULLFIELD_UPSTREAM_ADDR, value: "mcp-echo-direct:80"}
+            - {name: NULLFIELD_POLICY_PATH, value: "/etc/nullfield/policy.yaml"}
+            - {name: NULLFIELD_REGISTRY_PATH, value: "/etc/nullfield/tools.yaml"}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 9091
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          volumeMounts:
+            - {name: policy, mountPath: /etc/nullfield, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: policy
+          configMap:
+            name: nullfield-standalone-policy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nullfield-standalone-proxy
+  namespace: nullfield-mesh-demo
+  labels:
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: nullfield-standalone-proxy
+  ports:
+    - {name: proxy, port: 9090, targetPort: proxy, appProtocol: http}
+    - {name: admin, port: 9091, targetPort: admin, appProtocol: http}

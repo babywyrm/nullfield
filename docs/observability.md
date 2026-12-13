@@ -6,19 +6,26 @@ How to monitor nullfield: Prometheus metrics, structured audit logs, and anomaly
 
 ## Prometheus Metrics
 
-nullfield exposes Prometheus metrics on the admin port at `/metrics`. Always enabled, zero-cost if nobody scrapes.
+Every nullfield binary exposes Prometheus metrics over HTTP at `/metrics`. Always enabled by default, zero-cost if nobody scrapes.
 
-**Endpoint:** `http://<admin-addr>/metrics` (default `:9091/metrics`)
+| Binary | Default Endpoint | Override Env Var | Health & Readiness |
+|---|---|---|---|
+| `nullfield` (proxy / sidecar) | `:9091/metrics` | `NULLFIELD_ADMIN_ADDR` | `/healthz`, `/readyz` |
+| `nullfield-controller` | `:9091/metrics` | `NULLFIELD_HEALTH_ADDR` | `/healthz`, `/readyz` |
+| `nullfield-extauthz` (mesh / gateway arbiter) | `:9192/metrics` | `NULLFIELD_EXTAUTHZ_METRICS_ADDR` (`off` to disable) | `/healthz`, `/readyz` (returns `503` while gRPC health is `NOT_SERVING`, e.g. prior to initial `WatchTaints` sync) |
+| `nullfield-tetragon` (node eBPF consumer) | `:9192/metrics` | `NULLFIELD_HEALTH_ADDR` | `/healthz`, `/readyz` |
+| Cilium Tetragon (`kube-system`) | `:2112/metrics` (`tetragon.kube-system.svc:2112`) | Helm `tetragon.prometheus.enabled=true` | `tetragon_events_total`, `tetragon_policy_events_total` |
 
 ### Available metrics
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `nullfield_tool_calls_total` | counter | tool, action, gate, reason_class | Tool call decisions (allowed/denied) |
+| `nullfield_tool_calls_total` | counter | tool, action, gate, reason_class | Proxy MCP tool call decisions (allowed/denied) |
+| `nullfield_arbiter_decisions_total` | counter | transport, gate, reason_class, counterfactual, attester | `ext_authz`, `tetragon`, and `Transport E` inference verdicts across bounded low-cardinality labels |
 | `nullfield_requests_total` | counter | method | All MCP requests by method |
 | `nullfield_identity_failures_total` | counter | — | Identity verification failures |
 | `nullfield_circuit_trips_total` | counter | — | Circuit breaker trips |
-| `nullfield_anomaly_alerts_total` | counter | type | Anomaly detection alerts by type |
+| `nullfield_anomaly_alerts_total` | counter | type | Anomaly and posture alerts (`velocity`, `host_tainted`) |
 
 ### Scrape config
 
@@ -64,8 +71,14 @@ sum by (gate, reason_class) (rate(nullfield_tool_calls_total{action="denied"}[5m
 # Identity failure rate
 rate(nullfield_identity_failures_total[5m])
 
-# Anomaly alert rate
-rate(nullfield_anomaly_alerts_total[5m])
+# Anomaly alert rate (velocity + host_tainted)
+sum by (type) (rate(nullfield_anomaly_alerts_total[5m]))
+
+# Arbiter & inference decisions by transport (A=MCP, D=host exec, E=LLM inference) and gate
+sum by (transport, gate, reason_class) (rate(nullfield_arbiter_decisions_total[5m]))
+
+# Cilium Tetragon kernel event rate by workload
+sum by (namespace, workload, event_type) (rate(tetragon_events_total[5m]))
 ```
 
 ---
@@ -104,7 +117,8 @@ The top-level log fields are intentionally compact. The `payload` contains the f
 | `anomaly.velocity` | Tool call velocity exceeded threshold |
 | `anomaly.sequence` | Suspicious tool call sequence detected |
 | `identity.drift` | Claims (scopes/groups) changed mid-session |
-| `arbiter.decision` | A decision reached as an `ext_authz` service, including ones not acted on |
+| `host.tainted` | Workload or run posture tainted by a `Transport B/C/D` host rule via `nullfield-tetragon` |
+| `arbiter.decision` | A decision reached by `ext_authz`, `nullfield-tetragon`, or `Transport E` inference mediation, including observe-mode counterfactuals |
 
 ### Seeing it live
 

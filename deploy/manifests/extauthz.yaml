@@ -106,6 +106,9 @@ spec:
             - name: grpc
               containerPort: 9191
               protocol: TCP
+            - name: metrics
+              containerPort: 9192
+              protocol: TCP
           envFrom:
             - configMapRef:
                 name: nullfield-extauthz-config
@@ -165,6 +168,10 @@ spec:
       # Istio routes by port name prefix. Without grpc here the waypoint treats
       # the ext_authz stream as opaque TCP and the check never completes.
       appProtocol: grpc
+    - name: metrics
+      port: 9192
+      targetPort: metrics
+      appProtocol: http
 ---
 # Point a waypoint at the provider. This selects nothing by itself; it becomes
 # active only once an AuthorizationPolicy names it.

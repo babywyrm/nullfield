@@ -14,3 +14,20 @@ spec:
     - port: nullfield-admin
       path: /metrics
       interval: 15s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nullfield-extauthz
+  labels:
+    app.kubernetes.io/name: nullfield-extauthz
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nullfield-extauthz
+  namespaceSelector:
+    any: true
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s

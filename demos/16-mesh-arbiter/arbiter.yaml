@@ -84,6 +84,8 @@ spec:
           ports:
             - name: grpc
               containerPort: 9191
+            - name: metrics
+              containerPort: 9192
           envFrom:
             - configMapRef:
                 name: nullfield-extauthz-config
@@ -127,6 +129,10 @@ spec:
       port: 9191
       targetPort: grpc
       appProtocol: grpc
+    - name: metrics
+      port: 9192
+      targetPort: metrics
+      appProtocol: http
 ---
 # targetRefs, not a selector. A CUSTOM policy without it binds to ztunnel, which
 # is L4 only and cannot run an HTTP filter, so the provider is never consulted

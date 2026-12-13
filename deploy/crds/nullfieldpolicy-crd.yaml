@@ -36,6 +36,9 @@ spec:
                 runToken:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+                httpSignature:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
                 integrity:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true

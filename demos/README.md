@@ -45,4 +45,5 @@ they last ran and on what.
 | 19 | [signals](19-signals/) | 3 | a run that trips its breaker is signalled once, as a Kubernetes Event and a signed webhook |
 | 20 | [proxy-signals](20-proxy-signals/) | 1 | a session that trips the proxy's breaker is signalled once, by signed webhook |
 | 21 | [tetragon-posture](21-tetragon-posture/) | 3 | kernel exec inside a pod taints its SPIFFE principal via Tetragon and fails closed at the waypoint |
+| 22 | [signed-inference](22-signed-inference/) | 3 | RFC 9421/9530 signed inference with Txn-Token PoP, shared run budgets, standalone proxy parity, and Prometheus metrics |
 

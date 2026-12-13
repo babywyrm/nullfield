@@ -1,7 +1,7 @@
 # Continuous Posture and Signed Inference Intent — Design
 
 **Date:** 2026-12-13
-**Status:** Step 1 implemented and verified on k3s + Istio ambient + Tetragon v1.8.0 (`demos/21-tetragon-posture`); Steps 2–4 pending
+**Status:** Steps 1–2 implemented and verified on k3s + Istio ambient + Tetragon v1.8.0 + Ollama (`demos/21-tetragon-posture`, `demos/22-signed-inference`); Steps 3–4 pending
 **Related:**
 - [`2026-07-26-mesh-native-arbiter.md`](2026-07-26-mesh-native-arbiter.md) — workload, authority, and credential separation
 - [`2026-10-24-fixed-core-edge-adapters.md`](2026-10-24-fixed-core-edge-adapters.md) — shared gate sequence, CEL, `Txn-Token`, operation maps, outward signals
@@ -204,30 +204,34 @@ Taint keys and lifetimes:
 
 ---
 
-### 2. Request-signed inference ingress (`pkg/httpsig` on Envoy AI Gateway)
+### 2. Request-signed inference ingress (`pkg/inference` and `pkg/httpsig`)
 
-Envoy AI Gateway (`aigw`) fronts model calls (`/v1/chat/completions`,
-`/v1/messages`, `/v1/responses`) and consults `nullfield-extauthz` before
-routing upstream.
+Inference mediation is gateway- and runtime-agnostic: it operates identically
+behind Envoy AI Gateway (`aigw`), plain Istio ambient waypoints, bare Envoy
+proxies (`nullfield-extauthz`), and the standalone `nullfield` HTTP reverse
+proxy (`cmd/nullfield` + `pkg/proxy`, requiring no Envoy and no service mesh).
 
-#### Inference body translation
+#### Inference body translation (`pkg/inference`)
 
-When `extauthz.Translate` sees an inference path on a configured AI gateway
-target and the JSON body is not MCP JSON-RPC, it populates:
+When `extauthz.Translate` or `proxy.Handler` receives a non-JSON-RPC `POST` on a
+recognized LLM path (OpenAI `/v1/chat/completions`, `/v1/responses`,
+`/v1/completions`, Azure deployments; Anthropic `/v1/messages`; native Ollama
+`/api/chat`, `/api/generate`; or AWS Bedrock `/model/{id}/converse*`), it
+populates:
 
 - `Transport = policy.TransportModelFunctions` (`"E"`)
 - `Target = host`
 - `Operation = method + " " + path`
 - `Arguments`: parsed `model` (`string`), `stream` (`bool`), `tool_names`
-  (`[]string` from `tools[].function.name` or `tools[].name`), and `max_tokens`
-  when present. Oversized truncated bodies still fail closed via
-  `BodyTruncated`.
+  (`[]string`), and `max_tokens` when present. Oversized truncated bodies still
+  fail closed via `BodyTruncated`.
 
 #### RFC 9530 `Content-Digest` and RFC 9421 `Signature`
 
-`NullfieldPolicySpec` gains an optional `httpSignature` block enforced by
-`nullfield-extauthz` (and refused at load by `cmd/nullfield`, matching
-`runToken`, rather than silently ignored):
+`NullfieldPolicySpec` gains an optional `httpSignature` block enforced by both
+`nullfield-extauthz` and standalone `cmd/nullfield` (`httpSignature.forwardTo`
+applies only on `nullfield-extauthz`, where verified Service VIPs can retain
+headers):
 
 ```yaml
 spec:

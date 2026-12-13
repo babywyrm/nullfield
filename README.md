@@ -128,13 +128,14 @@ cannot inspect responses or modify requests. See
 - [Operation maps](docs/operation-maps.md) — naming API calls per integration, as data
 - [Signals](docs/signals.md) — telling a run's controller its breaker tripped
 - [Continuous posture](docs/posture.md) — kernel eBPF taints via Tetragon across single- and multi-node clusters
+- [Signed inference](docs/signed-inference.md) — gateway-agnostic `Transport E` LLM mediation and RFC 9421/9530 PoP signatures
 - [Agentic flows](docs/agentic-flows.md) — compiling a least-privilege flow into policy and registry
 
 **Diagrams** — [traffic flow](docs/diagrams/traffic-flow.md) ·
 [policy evaluation](docs/diagrams/policy-eval.md) ·
 [mesh arbiter](docs/diagrams/mesh-arbiter.md)
 
-**Runnable** — [demos/](demos/) has twenty-one walkthroughs, each with a README.
+**Runnable** — [demos/](demos/) has twenty-two walkthroughs, each with a README.
 
 ---
 
