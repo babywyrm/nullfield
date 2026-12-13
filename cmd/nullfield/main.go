@@ -25,6 +25,7 @@ import (
 	"github.com/babywyrm/nullfield/pkg/controller"
 	"github.com/babywyrm/nullfield/pkg/credentials"
 	"github.com/babywyrm/nullfield/pkg/hold"
+	"github.com/babywyrm/nullfield/pkg/httpsig"
 	"github.com/babywyrm/nullfield/pkg/identity"
 	"github.com/babywyrm/nullfield/pkg/inspection"
 	"github.com/babywyrm/nullfield/pkg/policy"
@@ -110,8 +111,8 @@ func main() {
 	}
 
 	sinks, err := signals.FromEnv(logger, signals.Options{Emits: []audit.EventType{
-		audit.EventCircuitTripped, audit.EventToolDenied, audit.EventAnomalyVelocity,
-		audit.EventIdentityFailed, audit.EventHoldCreated,
+		audit.EventCircuitTripped, audit.EventToolDenied, audit.EventArbiterDecision,
+		audit.EventAnomalyVelocity, audit.EventIdentityFailed, audit.EventHoldCreated,
 	}})
 	if err != nil {
 		logger.Error("signals", "error", err)
@@ -370,20 +371,45 @@ func main() {
 			}
 		}
 
+		var hsVerifier *httpsig.Verifier
+		var hsRequired bool
+		if hs := spec.HTTPSignature; hs != nil {
+			maxAge, _ := time.ParseDuration(hs.MaxAge)
+			clockSkew, _ := time.ParseDuration(hs.ClockSkew)
+			hsVerifier = httpsig.NewVerifier(httpsig.Config{
+				Keys:              httpsig.NewJWKSKeyResolver(hs.JWKSURI),
+				AllowedAlgorithms: hs.Algorithms,
+				MaxAge:            maxAge,
+				ClockSkew:         clockSkew,
+			})
+			hsRequired = hs.Required
+			logger.Info("http signature verification enabled", "jwksUri", hs.JWKSURI, "required", hs.Required)
+		}
+		mediateInference := hsVerifier != nil
+		for _, r := range spec.Rules {
+			if r.CELExpression != "" {
+				mediateInference = true
+				break
+			}
+		}
+
 		httpHandler = proxy.NewHandler(proxy.HandlerOpts{
-			UpstreamURL: upstream,
-			Engine:      activeEngine,
-			Auditor:     auditor,
-			Verifier:    verifier,
-			Integrity:   integrityChecker,
-			Velocity:    velocityTracker,
-			Budgets:     budgetTracker,
-			Holds:       holdManager,
-			Registry:    reg,
-			Breaker:     breaker,
-			Credentials: credProvider,
-			Inspector:   inspector,
-			Logger:      logger,
+			UpstreamURL:      upstream,
+			Engine:           activeEngine,
+			Auditor:          auditor,
+			Verifier:         verifier,
+			Integrity:        integrityChecker,
+			HTTPSig:          hsVerifier,
+			HTTPSigRequired:  hsRequired,
+			MediateInference: mediateInference,
+			Velocity:         velocityTracker,
+			Budgets:          budgetTracker,
+			Holds:            holdManager,
+			Registry:         reg,
+			Breaker:          breaker,
+			Credentials:      credProvider,
+			Inspector:        inspector,
+			Logger:           logger,
 		})
 	}
 

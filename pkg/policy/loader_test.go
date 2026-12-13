@@ -207,3 +207,37 @@ func TestTheProxyRefusesARunTokenItCannotBind(t *testing.T) {
 		t.Fatalf("ext_authz must still load it: %v", err)
 	}
 }
+
+func TestHTTPSignatureConfigValidatesAndLoadsOnBothFrontDoors(t *testing.T) {
+	for name, block := range map[string]string{
+		"missing jwksUri": "  httpSignature:\n    required: true\n",
+		"bad algorithm":   "  httpSignature:\n    jwksUri: http://controller/jwks\n    algorithms: [rsa-pss-sha512]\n",
+		"bad maxAge":      "  httpSignature:\n    jwksUri: http://controller/jwks\n    maxAge: forever\n",
+		"short forwardTo": "  httpSignature:\n    jwksUri: http://controller/jwks\n    forwardTo: [aigw]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := parse(block + "  rules:\n    - action: ALLOW\n"); err == nil || !strings.Contains(err.Error(), "httpSignature") {
+				t.Fatalf("want httpSignature error, got %v", err)
+			}
+		})
+	}
+
+	valid := header + `  httpSignature:
+    jwksUri: http://controller/jwks
+    required: true
+    algorithms: [ed25519, ecdsa-p256-sha256]
+    maxAge: 60s
+  rules:
+    - action: ALLOW
+`
+	path := filepath.Join(t.TempDir(), "policy.yaml")
+	if err := os.WriteFile(path, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSpecFromFile(path); err != nil {
+		t.Fatalf("LoadSpecFromFile refused valid httpSignature: %v", err)
+	}
+	if _, err := LoadProxySpecFromFile(path); err != nil {
+		t.Fatalf("LoadProxySpecFromFile refused valid standalone httpSignature: %v", err)
+	}
+}

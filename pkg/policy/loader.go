@@ -62,6 +62,9 @@ func LoadProxySpecFromFile(path string) (*v1alpha1.NullfieldPolicySpec, error) {
 	if spec.RunToken != nil {
 		return nil, fmt.Errorf("policy: runToken is enforced by nullfield-extauthz only: the proxy has no attested workload to bind it to")
 	}
+	if spec.HTTPSignature != nil && len(spec.HTTPSignature.ForwardTo) > 0 {
+		return nil, fmt.Errorf("policy: httpSignature.forwardTo is enforced by nullfield-extauthz only: the proxy cannot verify destination Service VIPs")
+	}
 	return spec, nil
 }
 
@@ -127,6 +130,29 @@ func validate(s *v1alpha1.NullfieldPolicySpec) error {
 				if !isSPIFFEPattern(f) {
 					return fmt.Errorf("runToken.delegates[%d].for %q must be a SPIFFE ID or prefix ending in /*", i, f)
 				}
+			}
+		}
+	}
+
+	if hs := s.HTTPSignature; hs != nil {
+		if hs.JWKSURI == "" {
+			return fmt.Errorf("httpSignature needs jwksUri; without it no signature key can be verified")
+		}
+		for _, alg := range hs.Algorithms {
+			switch strings.ToLower(strings.TrimSpace(alg)) {
+			case "ed25519", "ecdsa-p256-sha256":
+			default:
+				return fmt.Errorf("httpSignature.algorithms %q is unsupported (supported: ed25519, ecdsa-p256-sha256)", alg)
+			}
+		}
+		for name, d := range map[string]string{"maxAge": hs.MaxAge, "clockSkew": hs.ClockSkew} {
+			if _, err := time.ParseDuration(d); d != "" && err != nil {
+				return fmt.Errorf("httpSignature.%s: %w", name, err)
+			}
+		}
+		for _, svc := range hs.ForwardTo {
+			if !isServiceFQDN(svc) {
+				return fmt.Errorf("httpSignature.forwardTo %q must be a full Service name (name.namespace.svc.<domain>)", svc)
 			}
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	v1alpha1 "github.com/babywyrm/nullfield/api/v1alpha1"
@@ -21,53 +22,64 @@ import (
 	"github.com/babywyrm/nullfield/pkg/credentials"
 	"github.com/babywyrm/nullfield/pkg/gates"
 	"github.com/babywyrm/nullfield/pkg/hold"
+	"github.com/babywyrm/nullfield/pkg/httpsig"
 	"github.com/babywyrm/nullfield/pkg/identity"
+	"github.com/babywyrm/nullfield/pkg/inference"
 	"github.com/babywyrm/nullfield/pkg/inspection"
 	"github.com/babywyrm/nullfield/pkg/policy"
 	"github.com/babywyrm/nullfield/pkg/registry"
 	"github.com/babywyrm/nullfield/pkg/scope"
 )
 
-// Handler is the main reverse proxy handler that intercepts MCP traffic.
+// Handler is the main reverse proxy handler that intercepts MCP and inference traffic.
 type Handler struct {
-	upstream     *httputil.ReverseProxy
-	upstreamAddr string
-	engine       policy.Engine
-	auditor      audit.Emitter
-	verifier     identity.Verifier
-	integrity    *identity.IntegrityChecker
-	gates        gates.Gates
-	holds        *hold.Manager
-	credentials  *credentials.MultiProvider
-	inspector    *inspection.Inspector
-	logger       *slog.Logger
+	upstream         *httputil.ReverseProxy
+	upstreamAddr     string
+	engine           policy.Engine
+	auditor          audit.Emitter
+	verifier         identity.Verifier
+	integrity        *identity.IntegrityChecker
+	httpSig          *httpsig.Verifier
+	httpSigRequired  bool
+	mediateInference bool
+	gates            gates.Gates
+	holds            *hold.Manager
+	credentials      *credentials.MultiProvider
+	inspector        *inspection.Inspector
+	logger           *slog.Logger
 }
 
 type HandlerOpts struct {
-	UpstreamURL *url.URL
-	Engine      policy.Engine
-	Auditor     audit.Emitter
-	Verifier    identity.Verifier
-	Integrity   *identity.IntegrityChecker
-	Velocity    *anomaly.VelocityTracker
-	Budgets     *budget.Tracker
-	Holds       *hold.Manager
-	Registry    *registry.Registry
-	Breaker     *circuit.Breaker
-	Credentials *credentials.MultiProvider
-	Inspector   *inspection.Inspector
-	Logger      *slog.Logger
+	UpstreamURL      *url.URL
+	Engine           policy.Engine
+	Auditor          audit.Emitter
+	Verifier         identity.Verifier
+	Integrity        *identity.IntegrityChecker
+	HTTPSig          *httpsig.Verifier
+	HTTPSigRequired  bool
+	MediateInference bool
+	Velocity         *anomaly.VelocityTracker
+	Budgets          *budget.Tracker
+	Holds            *hold.Manager
+	Registry         *registry.Registry
+	Breaker          *circuit.Breaker
+	Credentials      *credentials.MultiProvider
+	Inspector        *inspection.Inspector
+	Logger           *slog.Logger
 }
 
 func NewHandler(opts HandlerOpts) *Handler {
 	proxy := httputil.NewSingleHostReverseProxy(opts.UpstreamURL)
 	return &Handler{
-		upstream:     proxy,
-		upstreamAddr: opts.UpstreamURL.Host,
-		engine:       opts.Engine,
-		auditor:      opts.Auditor,
-		verifier:     opts.Verifier,
-		integrity:    opts.Integrity,
+		upstream:         proxy,
+		upstreamAddr:     opts.UpstreamURL.Host,
+		engine:           opts.Engine,
+		auditor:          opts.Auditor,
+		verifier:         opts.Verifier,
+		integrity:        opts.Integrity,
+		httpSig:          opts.HTTPSig,
+		httpSigRequired:  opts.HTTPSigRequired,
+		mediateInference: opts.MediateInference,
 		gates: gates.Gates{Registry: opts.Registry, Breaker: opts.Breaker,
 			Budgets: opts.Budgets, Velocity: opts.Velocity, Rates: gates.NewRates()},
 		holds:       opts.Holds,
@@ -85,6 +97,37 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	setRequestBody(r, body)
 
+	ctx := r.Context()
+
+	if h.httpSig != nil {
+		hasSigHeaders := r.Header.Get(httpsig.HeaderSignature) != "" ||
+			r.Header.Get(httpsig.HeaderSignatureInput) != "" ||
+			r.Header.Get(httpsig.HeaderContentDigest) != ""
+		if h.httpSigRequired || hasSigHeaders {
+			if ref := h.httpSig.Verify(httpsig.Request{
+				Method:    r.Method,
+				Authority: r.Host,
+				Path:      r.URL.RequestURI(),
+				Headers:   r.Header,
+				Body:      body,
+			}); ref != nil {
+				h.auditor.Emit(ctx, audit.Event{
+					Type:           audit.EventArbiterDecision,
+					Target:         r.Host,
+					Method:         strings.TrimSpace(r.Method + " " + r.URL.RequestURI()),
+					Gate:           ref.Gate,
+					ReasonClass:    ref.ReasonClass,
+					Reason:         ref.Reason,
+					Counterfactual: "NONE",
+				})
+				writeHTTPJSONError(w, http.StatusForbidden, ref.Reason)
+				return
+			}
+			r.Header.Del(httpsig.HeaderSignature)
+			r.Header.Del(httpsig.HeaderSignatureInput)
+		}
+	}
+
 	var req JSONRPCRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		// Not JSON-RPC — pass through as non-MCP traffic.
@@ -93,7 +136,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
+	if req.Method == "" && (h.mediateInference || h.httpSig != nil) {
+		if inv, ok := inference.Parse(r.Method, r.URL.RequestURI(), string(body)); ok {
+			h.handleInference(ctx, w, r, body, inv)
+			return
+		}
+	}
 
 	id, err := h.verifier.Verify(r)
 	if err != nil {
@@ -471,4 +519,122 @@ func (h *Handler) writeJSONRPCError(w http.ResponseWriter, id any, code int, mes
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK) // JSON-RPC errors are 200 at the HTTP layer
 	json.NewEncoder(w).Encode(resp)
+}
+
+func (h *Handler) handleInference(ctx context.Context, w http.ResponseWriter, r *http.Request, body []byte, inv inference.Invocation) {
+	op := strings.TrimSpace(r.Method + " " + r.URL.RequestURI())
+	var id *identity.Identity
+	if h.verifier != nil {
+		var err error
+		id, err = h.verifier.Verify(r)
+		if err != nil {
+			h.auditor.Emit(ctx, audit.Event{
+				Type:   audit.EventIdentityFailed,
+				Method: op,
+				Error:  err.Error(),
+			})
+			writeHTTPJSONError(w, http.StatusForbidden, "identity verification failed")
+			return
+		}
+		if h.integrity != nil {
+			if err := h.integrity.Check(id); err != nil {
+				h.auditor.Emit(ctx, audit.Event{
+					Type:   audit.EventIdentityFailed,
+					Method: op,
+					Error:  err.Error(),
+				})
+				writeHTTPJSONError(w, http.StatusForbidden, "integrity check failed: "+err.Error())
+				return
+			}
+		}
+		ctx = identity.WithIdentity(ctx, id)
+	} else {
+		id = &identity.Identity{}
+	}
+
+	call := gates.Call{Subject: id.Subject, Session: id.SessionID}
+	if ref := h.gates.Admit(call); ref != nil {
+		h.auditor.Emit(ctx, eventWithIdentity(audit.Event{
+			Type:           audit.EventArbiterDecision,
+			Transport:      policy.TransportModelFunctions,
+			Target:         r.Host,
+			Method:         op,
+			Gate:           ref.Gate,
+			ReasonClass:    ref.ReasonClass,
+			Reason:         ref.Reason,
+			Counterfactual: "NONE",
+		}, id))
+		writeHTTPJSONError(w, http.StatusForbidden, ref.Reason)
+		return
+	}
+
+	decision := h.engine.Evaluate(ctx, policy.Request{
+		Transport: policy.TransportModelFunctions,
+		Target:    r.Host,
+		Operation: op,
+		Arguments: inv.Arguments(),
+		Identity:  id,
+	})
+	if !decision.Allowed {
+		h.auditor.Emit(ctx, eventWithIdentity(audit.Event{
+			Type:           audit.EventArbiterDecision,
+			Transport:      policy.TransportModelFunctions,
+			Target:         r.Host,
+			Method:         op,
+			Gate:           decision.Gate,
+			ReasonClass:    decision.ReasonClass,
+			RuleID:         decision.RuleID,
+			Reason:         decision.Reason,
+			Labels:         decision.Labels,
+			Counterfactual: "NONE",
+		}, id))
+		writeHTTPJSONError(w, http.StatusForbidden, "policy denied: "+decision.Reason)
+		return
+	}
+	ref, warning := h.gates.Charge(call, decision)
+	if ref != nil {
+		h.auditor.Emit(ctx, eventWithIdentity(audit.Event{
+			Type:           audit.EventArbiterDecision,
+			Transport:      policy.TransportModelFunctions,
+			Target:         r.Host,
+			Method:         op,
+			Gate:           ref.Gate,
+			ReasonClass:    ref.ReasonClass,
+			RuleID:         decision.RuleID,
+			Reason:         ref.Reason,
+			Counterfactual: "NONE",
+		}, id))
+		writeHTTPJSONError(w, http.StatusTooManyRequests, ref.Reason)
+		return
+	}
+	if warning != nil {
+		h.auditor.Emit(ctx, eventWithIdentity(audit.Event{
+			Type:        audit.EventAnomalyVelocity,
+			Target:      r.Host,
+			Gate:        warning.Gate,
+			ReasonClass: warning.ReasonClass,
+			Reason:      warning.Reason,
+		}, id))
+	}
+
+	h.auditor.Emit(ctx, eventWithIdentity(audit.Event{
+		Type:           audit.EventArbiterDecision,
+		Transport:      policy.TransportModelFunctions,
+		Target:         r.Host,
+		Method:         op,
+		Gate:           decision.Gate,
+		ReasonClass:    decision.ReasonClass,
+		RuleID:         decision.RuleID,
+		Reason:         decision.Reason,
+		Labels:         decision.Labels,
+		Counterfactual: "NONE",
+	}, id))
+	setRequestBody(r, body)
+	h.upstream.ServeHTTP(w, r)
+}
+
+func writeHTTPJSONError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 }

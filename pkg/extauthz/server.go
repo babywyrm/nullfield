@@ -16,6 +16,7 @@ import (
 
 	"github.com/babywyrm/nullfield/pkg/audit"
 	"github.com/babywyrm/nullfield/pkg/gates"
+	"github.com/babywyrm/nullfield/pkg/httpsig"
 	"github.com/babywyrm/nullfield/pkg/identity"
 	"github.com/babywyrm/nullfield/pkg/operations"
 	"github.com/babywyrm/nullfield/pkg/policy"
@@ -65,6 +66,12 @@ type Config struct {
 	RunTokenOptional  bool
 	RunTokenForwardTo []string
 
+	// HTTPSig, when set, verifies RFC 9530 Content-Digest and RFC 9421 Signature
+	// headers, binding keyid to Txn-Token cnf.jkt when present.
+	HTTPSig          *httpsig.Verifier
+	HTTPSigRequired  bool
+	HTTPSigForwardTo []string
+
 	// Operations, when set, names each call from its target's operation map.
 	// A path on a mapped target that the map cannot read one way only is
 	// refused.
@@ -106,6 +113,9 @@ type Server struct {
 	runTokens        *identity.RunTokenVerifier
 	runTokenOptional bool
 	forwardTo        map[string]bool
+	httpSig          *httpsig.Verifier
+	httpSigRequired  bool
+	httpSigForwardTo map[string]bool
 	operations       *operations.Map
 	lookupAddr       func(ctx context.Context, addr string) ([]string, error)
 }
@@ -128,6 +138,12 @@ func NewServer(cfg Config) *Server {
 			forwardTo[h] = true
 		}
 	}
+	sigForwardTo := make(map[string]bool, len(cfg.HTTPSigForwardTo))
+	for _, s := range cfg.HTTPSigForwardTo {
+		if h := hostOf(s); isService(h) {
+			sigForwardTo[h] = true
+		}
+	}
 	return &Server{
 		mode:    mode,
 		engine:  cfg.Engine,
@@ -139,6 +155,9 @@ func NewServer(cfg Config) *Server {
 		runTokens:        cfg.RunTokens,
 		runTokenOptional: cfg.RunTokenOptional,
 		forwardTo:        forwardTo,
+		httpSig:          cfg.HTTPSig,
+		httpSigRequired:  cfg.HTTPSigRequired,
+		httpSigForwardTo: sigForwardTo,
 		operations:       cfg.Operations,
 		lookupAddr:       cfg.LookupAddr,
 	}
@@ -247,8 +266,15 @@ func (s *Server) Check(ctx context.Context, req *authv3.CheckRequest) (*authv3.C
 // destination (such as a ServiceEntry VIP to a SaaS API) always strips.
 func (s *Server) respond(d policy.Decision, service string) *authv3.CheckResponse {
 	resp := Respond(s.mode, d)
-	if ok := resp.GetOkResponse(); ok != nil && s.runTokens != nil && !s.forwardTo[service] {
-		ok.HeadersToRemove = append(ok.HeadersToRemove, strings.ToLower(identity.RunTokenHeader))
+	if ok := resp.GetOkResponse(); ok != nil {
+		if s.runTokens != nil && !s.forwardTo[service] {
+			ok.HeadersToRemove = append(ok.HeadersToRemove, strings.ToLower(identity.RunTokenHeader))
+		}
+		if s.httpSig != nil && !s.httpSigForwardTo[service] && !s.forwardTo[service] {
+			ok.HeadersToRemove = append(ok.HeadersToRemove,
+				strings.ToLower(httpsig.HeaderSignature),
+				strings.ToLower(httpsig.HeaderSignatureInput))
+		}
 	}
 	return resp
 }
@@ -351,6 +377,27 @@ func (s *Server) decide(ctx context.Context, t *Translated) policy.Decision {
 		}
 		if t.Policy.Run != nil {
 			call.Session = t.Policy.Run.ID
+		}
+	}
+	if s.httpSig != nil {
+		hasSigHeaders := t.Headers.Get(httpsig.HeaderSignature) != "" ||
+			t.Headers.Get(httpsig.HeaderSignatureInput) != "" ||
+			t.Headers.Get(httpsig.HeaderContentDigest) != ""
+		if s.httpSigRequired || hasSigHeaders {
+			var expectedJKT string
+			if t.Policy.Run != nil {
+				expectedJKT = t.Policy.Run.ConfirmationJKT
+			}
+			if r := s.httpSig.Verify(httpsig.Request{
+				Method:      t.Method,
+				Authority:   t.Policy.Target,
+				Path:        t.Path,
+				Headers:     t.HTTPHeaders(),
+				Body:        t.RawBody,
+				ExpectedJKT: expectedJKT,
+			}); r != nil {
+				return refuse(policy.Decision{RuleIndex: -1}, r)
+			}
 		}
 	}
 

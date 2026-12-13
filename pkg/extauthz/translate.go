@@ -6,12 +6,14 @@ package extauthz
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 
 	"github.com/babywyrm/nullfield/pkg/identity"
+	"github.com/babywyrm/nullfield/pkg/inference"
 	"github.com/babywyrm/nullfield/pkg/mcp"
 	"github.com/babywyrm/nullfield/pkg/policy"
 )
@@ -22,6 +24,9 @@ type Translated struct {
 	Policy      policy.Request
 	Attestation *identity.Attestation
 	Headers     identity.MapHeaders
+	Method      string
+	Path        string
+	RawBody     []byte
 
 	// RawPrincipal is whatever the mesh put in source.principal, recorded even
 	// when it could not be attested.
@@ -95,6 +100,26 @@ func bodyOf(attrs *authv3.AttributeContext_HttpRequest) string {
 	return string(attrs.GetRawBody())
 }
 
+func rawBodyOf(attrs *authv3.AttributeContext_HttpRequest) []byte {
+	if rb := attrs.GetRawBody(); len(rb) > 0 {
+		return rb
+	}
+	if b := attrs.GetBody(); b != "" {
+		return []byte(b)
+	}
+	return nil
+}
+
+// HTTPHeaders returns a canonical net/http.Header view of Headers for RFC 9421
+// signature verification.
+func (t *Translated) HTTPHeaders() http.Header {
+	out := make(http.Header, len(t.Headers))
+	for k, v := range t.Headers {
+		out.Set(k, v)
+	}
+	return out
+}
+
 // Translate converts an Envoy CheckRequest into a policy request.
 //
 // A truncated body is an error rather than a partial result, because the caller
@@ -108,6 +133,9 @@ func Translate(req *authv3.CheckRequest) (*Translated, error) {
 
 	out := &Translated{
 		Headers: identity.MapHeaders(attrs.GetHeaders()),
+		Method:  attrs.GetMethod(),
+		Path:    attrs.GetPath(),
+		RawBody: rawBodyOf(attrs),
 		Policy: policy.Request{
 			Target:    attrs.GetHost(),
 			Operation: strings.TrimSpace(attrs.GetMethod() + " " + attrs.GetPath()),
@@ -158,6 +186,9 @@ func Translate(req *authv3.CheckRequest) (*Translated, error) {
 		out.Policy.Method = method
 		out.Policy.ToolName = tc.Name
 		out.Policy.Arguments = tc.Arguments
+	} else if inv, ok := inference.Parse(attrs.GetMethod(), attrs.GetPath(), body); ok {
+		out.Policy.Transport = policy.TransportModelFunctions
+		out.Policy.Arguments = inv.Arguments()
 	}
 
 	return out, nil

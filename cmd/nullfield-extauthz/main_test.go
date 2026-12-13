@@ -224,3 +224,21 @@ func TestExtAuthzMetricsMuxExposesPrometheusAndTracksReadiness(t *testing.T) {
 	}
 }
 
+func TestHTTPSignaturesBuilderFromSpec(t *testing.T) {
+	if got := httpSignatures(&v1alpha1.NullfieldPolicySpec{}); got != nil {
+		t.Fatalf("nil HTTPSignature returned non-nil verifier: %v", got)
+	}
+	v := httpSignatures(&v1alpha1.NullfieldPolicySpec{
+		HTTPSignature: &v1alpha1.HTTPSignatureConfig{
+			JWKSURI:   "http://issuer.local/.well-known/jwks.json",
+			Required:  true,
+			MaxAge:    "2m",
+			ClockSkew: "5s",
+		},
+	})
+	if v == nil {
+		t.Fatal("expected non-nil httpsig.Verifier")
+	}
+}
+
+

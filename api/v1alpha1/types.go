@@ -17,14 +17,15 @@ type Metadata struct {
 }
 
 type NullfieldPolicySpec struct {
-	Selector       Selector         `json:"selector" yaml:"selector"`
-	Identity       *IdentityConfig  `json:"identity,omitempty" yaml:"identity,omitempty"`
-	RunToken       *RunTokenConfig  `json:"runToken,omitempty" yaml:"runToken,omitempty"`
-	Integrity      *IntegrityConfig `json:"integrity,omitempty" yaml:"integrity,omitempty"`
-	Anomaly        *AnomalyConfig   `json:"anomaly,omitempty" yaml:"anomaly,omitempty"`
-	Rules          []Rule           `json:"rules" yaml:"rules"`
-	CircuitBreaker CircuitBreaker   `json:"circuitBreaker,omitempty" yaml:"circuitBreaker,omitempty"`
-	Audit          AuditConfig      `json:"audit,omitempty" yaml:"audit,omitempty"`
+	Selector       Selector             `json:"selector" yaml:"selector"`
+	Identity       *IdentityConfig      `json:"identity,omitempty" yaml:"identity,omitempty"`
+	RunToken       *RunTokenConfig      `json:"runToken,omitempty" yaml:"runToken,omitempty"`
+	HTTPSignature  *HTTPSignatureConfig `json:"httpSignature,omitempty" yaml:"httpSignature,omitempty"`
+	Integrity      *IntegrityConfig     `json:"integrity,omitempty" yaml:"integrity,omitempty"`
+	Anomaly        *AnomalyConfig       `json:"anomaly,omitempty" yaml:"anomaly,omitempty"`
+	Rules          []Rule               `json:"rules" yaml:"rules"`
+	CircuitBreaker CircuitBreaker       `json:"circuitBreaker,omitempty" yaml:"circuitBreaker,omitempty"`
+	Audit          AuditConfig          `json:"audit,omitempty" yaml:"audit,omitempty"`
 }
 
 // AnomalyConfig configures opt-in anomaly detection patterns.
@@ -76,6 +77,18 @@ type RunTokenConfig struct {
 type RunTokenDelegate struct {
 	Workload string   `json:"workload" yaml:"workload"`
 	For      []string `json:"for" yaml:"for"`
+}
+
+// HTTPSignatureConfig verifies RFC 9530 Content-Digest and RFC 9421 Signature
+// headers on inbound HTTP requests across both nullfield-extauthz and the
+// standalone nullfield proxy.
+type HTTPSignatureConfig struct {
+	JWKSURI    string   `json:"jwksUri" yaml:"jwksUri"`
+	Required   bool     `json:"required,omitempty" yaml:"required,omitempty"`
+	Algorithms []string `json:"algorithms,omitempty" yaml:"algorithms,omitempty"`
+	MaxAge     string   `json:"maxAge,omitempty" yaml:"maxAge,omitempty"`
+	ClockSkew  string   `json:"clockSkew,omitempty" yaml:"clockSkew,omitempty"`
+	ForwardTo  []string `json:"forwardTo,omitempty" yaml:"forwardTo,omitempty"`
 }
 
 type IdentityConfig struct {

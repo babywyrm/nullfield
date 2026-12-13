@@ -33,6 +33,7 @@ import (
 	"github.com/babywyrm/nullfield/pkg/circuit"
 	"github.com/babywyrm/nullfield/pkg/extauthz"
 	"github.com/babywyrm/nullfield/pkg/gates"
+	"github.com/babywyrm/nullfield/pkg/httpsig"
 	"github.com/babywyrm/nullfield/pkg/identity"
 	"github.com/babywyrm/nullfield/pkg/kube"
 	"github.com/babywyrm/nullfield/pkg/operations"
@@ -97,6 +98,15 @@ func main() {
 			"optional", spec.RunToken.Optional,
 			"forwardTo", forwardTo)
 	}
+	hs := httpSignatures(spec)
+	var sigForwardTo []string
+	if hs != nil {
+		sigForwardTo = spec.HTTPSignature.ForwardTo
+		logger.Info("http signatures verified",
+			"jwksUri", spec.HTTPSignature.JWKSURI,
+			"required", spec.HTTPSignature.Required,
+			"forwardTo", sigForwardTo)
+	}
 	var ops *operations.Map
 	if dir := os.Getenv("NULLFIELD_OPERATIONS_DIR"); dir != "" {
 		if ops, err = operations.LoadDir(dir); err != nil {
@@ -139,6 +149,9 @@ func main() {
 		RunTokens:         rt,
 		RunTokenOptional:  rt != nil && spec.RunToken.Optional,
 		RunTokenForwardTo: forwardTo,
+		HTTPSig:           hs,
+		HTTPSigRequired:   hs != nil && spec.HTTPSignature.Required,
+		HTTPSigForwardTo:  sigForwardTo,
 		Operations:        ops,
 		LookupAddr:        net.DefaultResolver.LookupAddr,
 		Audit:             multiAudit,
@@ -279,6 +292,21 @@ func runTokens(spec *v1alpha1.NullfieldPolicySpec) *identity.RunTokenVerifier {
 		JWKSURI: rt.JWKSURI, Audience: rt.Audience, Issuer: rt.Issuer,
 		MaxLifetime: maxLifetime, ClockSkew: clockSkew,
 		Delegates: delegates,
+	})
+}
+
+func httpSignatures(spec *v1alpha1.NullfieldPolicySpec) *httpsig.Verifier {
+	hs := spec.HTTPSignature
+	if hs == nil {
+		return nil
+	}
+	maxAge, _ := time.ParseDuration(hs.MaxAge)
+	clockSkew, _ := time.ParseDuration(hs.ClockSkew)
+	return httpsig.NewVerifier(httpsig.Config{
+		Keys:              httpsig.NewJWKSKeyResolver(hs.JWKSURI),
+		AllowedAlgorithms: hs.Algorithms,
+		MaxAge:            maxAge,
+		ClockSkew:         clockSkew,
 	})
 }
 
