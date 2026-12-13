@@ -1,0 +1,248 @@
+# Demo 23 manifests:
+#   1. nullfield-extproc + EnvoyFilter on mesh-demo-waypoint (mesh / Envoy path)
+#   2. Standalone nullfield LLM proxy + MCP proxy (no-Envoy, no-mesh path)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullfield-extproc
+  namespace: nullfield-mesh-demo
+  labels:
+    app: nullfield-extproc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nullfield-extproc
+  template:
+    metadata:
+      labels:
+        app: nullfield-extproc
+        istio.io/dataplane-mode: none
+    spec:
+      containers:
+        - name: extproc
+          image: ghcr.io/babywyrm/nullfield-extproc:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: grpc, containerPort: 9193}
+            - {name: http, containerPort: 9194}
+          env:
+            - {name: NULLFIELD_EXTPROC_LISTEN_ADDR, value: ":9193"}
+            - {name: NULLFIELD_EXTPROC_HTTP_ADDR, value: ":9194"}
+            - {name: NULLFIELD_INTENT_ISSUER, value: "https://extproc.nullfield.internal"}
+            - {name: NULLFIELD_INTENT_AUDIENCE, value: "cluster.local"}
+            - {name: NULLFIELD_INTENT_TTL, value: "60s"}
+          readinessProbe:
+            grpc:
+              port: 9193
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nullfield-extproc
+  namespace: nullfield-mesh-demo
+  labels:
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: nullfield-extproc
+  ports:
+    - {name: grpc, port: 9193, targetPort: grpc, appProtocol: grpc}
+    - {name: http, port: 9194, targetPort: http, appProtocol: http}
+---
+# Insert ext_proc right before ext_authz (and after nullfield.peer_principal Lua)
+# so ext_proc reads x-nullfield-peer-principal + Txn-Token on RequestHeaders and
+# signs LLM tool_calls on ResponseHeaders/ResponseBody.
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: nullfield-extproc
+  namespace: nullfield-mesh-demo
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: mesh-demo-waypoint
+  configPatches:
+    - applyTo: HTTP_FILTER
+      match:
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: nullfield.peer_principal
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: nullfield.ext_proc
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            failure_mode_allow: false
+            allow_mode_override: true
+            message_timeout: 15s
+            processing_mode:
+              request_header_mode: SEND
+              response_header_mode: SEND
+              request_body_mode: NONE
+              response_body_mode: NONE
+              request_trailer_mode: SKIP
+              response_trailer_mode: SKIP
+            grpc_service:
+              google_grpc:
+                target_uri: nullfield-extproc.nullfield-mesh-demo.svc.cluster.local:9193
+                stat_prefix: nullfield_extproc
+              timeout: 15s
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-echo-direct
+  namespace: nullfield-mesh-demo
+  labels:
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: mcp-echo
+  ports:
+    - {name: http, port: 80, targetPort: http, appProtocol: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullfield-intent-llm-proxy
+  namespace: nullfield-mesh-demo
+  labels:
+    app: nullfield-intent-llm-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nullfield-intent-llm-proxy
+  template:
+    metadata:
+      labels:
+        app: nullfield-intent-llm-proxy
+        istio.io/dataplane-mode: none
+    spec:
+      containers:
+        - name: nullfield
+          image: ghcr.io/babywyrm/nullfield:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: proxy, containerPort: 9090}
+            - {name: admin, containerPort: 9091}
+          env:
+            - {name: NULLFIELD_LISTEN_ADDR, value: ":9090"}
+            - {name: NULLFIELD_ADMIN_ADDR, value: ":9091"}
+            - {name: NULLFIELD_UPSTREAM_ADDR, value: "mcp-echo-direct:80"}
+            - {name: NULLFIELD_POLICY_PATH, value: "/etc/nullfield/llm-policy.yaml"}
+            - {name: NULLFIELD_REGISTRY_PATH, value: "/etc/nullfield/tools.yaml"}
+            - {name: NULLFIELD_TRUST_HEADER_IDENTITY, value: "true"}
+            - {name: NULLFIELD_INTENT_SIGNER_ENABLED, value: "true"}
+            - {name: NULLFIELD_INTENT_ISSUER, value: "https://proxy.nullfield.internal"}
+            - {name: NULLFIELD_INTENT_AUDIENCE, value: "cluster.local"}
+          readinessProbe:
+            httpGet: {path: /readyz, port: 9091}
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          volumeMounts:
+            - {name: policy, mountPath: /etc/nullfield, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities: {drop: ["ALL"]}
+            seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: policy
+          configMap: {name: nullfield-standalone-intent-policy}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nullfield-intent-llm-proxy
+  namespace: nullfield-mesh-demo
+  labels:
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: nullfield-intent-llm-proxy
+  ports:
+    - {name: proxy, port: 9090, targetPort: proxy, appProtocol: http}
+    - {name: admin, port: 9091, targetPort: admin, appProtocol: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullfield-intent-mcp-proxy
+  namespace: nullfield-mesh-demo
+  labels:
+    app: nullfield-intent-mcp-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nullfield-intent-mcp-proxy
+  template:
+    metadata:
+      labels:
+        app: nullfield-intent-mcp-proxy
+        istio.io/dataplane-mode: none
+    spec:
+      containers:
+        - name: nullfield
+          image: ghcr.io/babywyrm/nullfield:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: proxy, containerPort: 9090}
+            - {name: admin, containerPort: 9091}
+          env:
+            - {name: NULLFIELD_LISTEN_ADDR, value: ":9090"}
+            - {name: NULLFIELD_ADMIN_ADDR, value: ":9091"}
+            - {name: NULLFIELD_UPSTREAM_ADDR, value: "mcp-echo-direct:80"}
+            - {name: NULLFIELD_POLICY_PATH, value: "/etc/nullfield/mcp-policy.yaml"}
+            - {name: NULLFIELD_REGISTRY_PATH, value: "/etc/nullfield/tools.yaml"}
+            - {name: NULLFIELD_TRUST_HEADER_IDENTITY, value: "true"}
+          readinessProbe:
+            httpGet: {path: /readyz, port: 9091}
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          volumeMounts:
+            - {name: policy, mountPath: /etc/nullfield, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities: {drop: ["ALL"]}
+            seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: policy
+          configMap: {name: nullfield-standalone-intent-policy}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nullfield-intent-mcp-proxy
+  namespace: nullfield-mesh-demo
+  labels:
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: nullfield-intent-mcp-proxy
+  ports:
+    - {name: proxy, port: 9090, targetPort: proxy, appProtocol: http}
+    - {name: admin, port: 9091, targetPort: admin, appProtocol: http}

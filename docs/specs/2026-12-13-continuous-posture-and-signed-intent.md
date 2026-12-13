@@ -1,7 +1,7 @@
 # Continuous Posture and Signed Inference Intent — Design
 
 **Date:** 2026-12-13
-**Status:** Steps 1–2 implemented and verified on k3s + Istio ambient + Tetragon v1.8.0 + Ollama (`demos/21-tetragon-posture`, `demos/22-signed-inference`); Steps 3–4 pending
+**Status:** Steps 1–3 implemented and verified on k3s + Istio ambient + Tetragon v1.8.0 + Ollama (`demos/21-tetragon-posture`, `demos/22-signed-inference`, `demos/23-signed-intent`); Step 4 pending
 **Related:**
 - [`2026-07-26-mesh-native-arbiter.md`](2026-07-26-mesh-native-arbiter.md) — workload, authority, and credential separation
 - [`2026-10-24-fixed-core-edge-adapters.md`](2026-10-24-fixed-core-edge-adapters.md) — shared gate sequence, CEL, `Txn-Token`, operation maps, outward signals
@@ -265,11 +265,14 @@ Verification rules (`pkg/httpsig`):
 
 ---
 
-### 3. Signed inference intent (`pkg/intent` and `pkg/extproc`)
+### 3. Signed inference intent (`pkg/intent`, `pkg/extproc`, and `pkg/proxy`)
 
 `ext_authz` never sees upstream responses. Minting a cryptographic receipt over
-what the model actually proposed requires Envoy's `ExternalProcessor`
-(`envoy.service.ext_proc.v3`) on `aigw`.
+what the model actually proposed runs either in Envoy's `ExternalProcessor`
+(`envoy.service.ext_proc.v3`, via `cmd/nullfield-extproc` on Envoy AI Gateway,
+Istio ambient waypoints, or bare Envoy) or directly inside the standalone
+`nullfield` HTTP reverse proxy (`cmd/nullfield` with
+`NULLFIELD_INTENT_SIGNER_ENABLED=true`, requiring no Envoy and no service mesh).
 
 #### `Txn-Intent` JWS token
 
@@ -343,9 +346,11 @@ Verification checks:
    calls, the verifier consumes the first unspent `(jti, index)` slot whose
    `tool` and `args_sha256` match, so even duplicate tool calls in one batch
    can execute at most the proposed number of times before `exp`.
-6. Like `runToken`, `cmd/nullfield` refuses a policy that sets `intentToken`
-   or `requireIntent` rather than accept `req_wl` unbound.
-7. `request.intent` (`model`, `jti`, `issuer`) is exposed to CEL so rules can
+6. Both `nullfield-extauthz` (binding `req_wl` to the attested mesh principal
+   and `txn` to `Run.ID`) and standalone `cmd/nullfield` (binding `req_wl` to
+   `id.Subject` and `txn` to `id.SessionID`) enforce identical `Txn-Intent`
+   verification and `(jti, index)` replay protection.
+7. `request.intent` (`model`, `jti`, `issuer`, `run_id`, `workload`) is exposed to CEL so rules can
    consume `stoneburner` `toolcall` divergence classifications (for example,
    `HOLD` or `DENY` high-divergence models on destructive operations).
 8. `Txn-Intent` is stripped before Envoy forwards upstream unless the verified

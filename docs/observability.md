@@ -13,6 +13,7 @@ Every nullfield binary exposes Prometheus metrics over HTTP at `/metrics`. Alway
 | `nullfield` (proxy / sidecar) | `:9091/metrics` | `NULLFIELD_ADMIN_ADDR` | `/healthz`, `/readyz` |
 | `nullfield-controller` | `:9091/metrics` | `NULLFIELD_HEALTH_ADDR` | `/healthz`, `/readyz` |
 | `nullfield-extauthz` (mesh / gateway arbiter) | `:9192/metrics` | `NULLFIELD_EXTAUTHZ_METRICS_ADDR` (`off` to disable) | `/healthz`, `/readyz` (returns `503` while gRPC health is `NOT_SERVING`, e.g. prior to initial `WatchTaints` sync) |
+| `nullfield-extproc` (Envoy `ext_proc` `Txn-Intent` signer) | `:9194/metrics` | `NULLFIELD_EXTPROC_HTTP_ADDR` | `/.well-known/jwks.json`, `/healthz`, `/readyz` |
 | `nullfield-tetragon` (node eBPF consumer) | `:9192/metrics` | `NULLFIELD_HEALTH_ADDR` | `/healthz`, `/readyz` |
 | Cilium Tetragon (`kube-system`) | `:2112/metrics` (`tetragon.kube-system.svc:2112`) | Helm `tetragon.prometheus.enabled=true` | `tetragon_events_total`, `tetragon_policy_events_total` |
 
@@ -21,7 +22,8 @@ Every nullfield binary exposes Prometheus metrics over HTTP at `/metrics`. Alway
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
 | `nullfield_tool_calls_total` | counter | tool, action, gate, reason_class | Proxy MCP tool call decisions (allowed/denied) |
-| `nullfield_arbiter_decisions_total` | counter | transport, gate, reason_class, counterfactual, attester | `ext_authz`, `tetragon`, and `Transport E` inference verdicts across bounded low-cardinality labels |
+| `nullfield_arbiter_decisions_total` | counter | transport, gate, reason_class, counterfactual, attester | `ext_authz`, `tetragon`, `Transport E` inference, and `GateIntent` verdicts across bounded low-cardinality labels |
+| `nullfield_intent_receipts_total` | counter | surface, delivery, outcome | `Txn-Intent` JWS minting attempts across `extproc` and standalone `proxy` (`header` / `sse`, `minted` / `error`) |
 | `nullfield_requests_total` | counter | method | All MCP requests by method |
 | `nullfield_identity_failures_total` | counter | — | Identity verification failures |
 | `nullfield_circuit_trips_total` | counter | — | Circuit breaker trips |

@@ -56,7 +56,7 @@ caller.
 
 ```bash
 make build          # -> bin/nullfield
-make build-all      # also controller, injector, ext_authz, and tetragon binaries
+make build-all      # also controller, injector, ext_authz, ext_proc, and tetragon binaries
 make test           # unit tests
 make docker         # build the sidecar image locally
 ```
@@ -129,13 +129,14 @@ cannot inspect responses or modify requests. See
 - [Signals](docs/signals.md) — telling a run's controller its breaker tripped
 - [Continuous posture](docs/posture.md) — kernel eBPF taints via Tetragon across single- and multi-node clusters
 - [Signed inference](docs/signed-inference.md) — gateway-agnostic `Transport E` LLM mediation and RFC 9421/9530 PoP signatures
+- [Signed intent](docs/signed-intent.md) — RFC 8785 JCS + `Txn-Intent` JWS receipts over buffered and SSE LLM `tool_calls`
 - [Agentic flows](docs/agentic-flows.md) — compiling a least-privilege flow into policy and registry
 
 **Diagrams** — [traffic flow](docs/diagrams/traffic-flow.md) ·
 [policy evaluation](docs/diagrams/policy-eval.md) ·
 [mesh arbiter](docs/diagrams/mesh-arbiter.md)
 
-**Runnable** — [demos/](demos/) has twenty-two walkthroughs, each with a README.
+**Runnable** — [demos/](demos/) has twenty-three walkthroughs, each with a README.
 
 ---
 

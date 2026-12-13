@@ -31,3 +31,20 @@ spec:
     - port: metrics
       path: /metrics
       interval: 15s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nullfield-extproc
+  labels:
+    app.kubernetes.io/name: nullfield-extproc
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nullfield-extproc
+  namespaceSelector:
+    any: true
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s

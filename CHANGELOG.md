@@ -10,6 +10,25 @@ them silent, which is the argument for the exercise.
 
 ### Added
 
+- **Signed inference intent (`Txn-Intent` JWS + RFC 8785 JCS) across Envoy `ext_proc` and standalone HTTP proxy**
+  (`pkg/intent`, `pkg/extproc`, `cmd/nullfield-extproc`, `pkg/inference`,
+  `pkg/extauthz`, `pkg/proxy`, `pkg/policy`, `pkg/audit`). Mints short-lived
+  `EdDSA` or `ES256` `txnintent+jwt` receipts over model-proposed tool calls
+  (OpenAI chat/responses, Anthropic `tool_use`, native Ollama `/api/chat`, and
+  AWS Bedrock Converse) with RFC 8785 JSON Canonicalization Scheme SHA-256
+  argument digests (`args_sha256`), delivering `Txn-Intent` headers on buffered
+  JSON responses and zero-lag `event: nullfield.intent` SSE events before
+  `data: [DONE]` on `text/event-stream` responses while always stripping
+  upstream-spoofed `Txn-Intent` headers. `nullfield-extauthz` and standalone
+  `cmd/nullfield` verify `Txn-Intent` via JWKS (`GateIntent`: `intent_missing`,
+  `intent_invalid`, `intent_unbound`, `intent_mismatch`, `intent_replayed`),
+  enforce single-use `(jti, slot)` replay bounds across multi-tool batches,
+  expose `request.intent` (`jti`, `issuer`, `model`, `run_id`, `workload`) to
+  CEL, strip `Txn-Intent` upstream, and export `nullfield_intent_receipts_total`
+  on `:9194/metrics` (`nullfield-extproc`) and `:9091/metrics` (`nullfield`).
+  Validated end-to-end in [`demos/23-signed-intent/`](demos/23-signed-intent/)
+  ([docs](docs/signed-intent.md)).
+
 - **Gateway-agnostic signed inference (`Transport E`) and unified arbiter/Tetragon metrics**
   (`pkg/inference`, `pkg/httpsig`, `pkg/identity`, `pkg/extauthz`, `pkg/proxy`,
   `pkg/audit`). Parses OpenAI (`/v1/chat/completions`, `/v1/responses`,

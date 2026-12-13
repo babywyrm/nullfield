@@ -87,11 +87,60 @@ func main() {
 			return
 		}
 		var payload struct {
-			Model string `json:"model"`
+			Model  string `json:"model"`
+			Stream bool   `json:"stream"`
+			Tools  []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
 		}
 		_ = json.Unmarshal(body, &payload)
 		if payload.Model == "" {
 			payload.Model = "echo-model"
+		}
+		if len(payload.Tools) > 0 && payload.Tools[0].Function.Name != "" {
+			toolName := payload.Tools[0].Function.Name
+			if payload.Stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				flusher, _ := w.(http.Flusher)
+				fmt.Fprintf(w, "data: {\"id\":\"chatcmpl-echo\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_echo_1\",\"type\":\"function\",\"function\":{\"name\":%q,\"arguments\":\"{\\\"repo\\\":\\\"\"}}]}}]}\n\n", payload.Model, toolName)
+				if flusher != nil {
+					flusher.Flush()
+				}
+				fmt.Fprintf(w, "data: {\"id\":\"chatcmpl-echo\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"acme/widgets\\\"}\"}}]}}]}\n\n", payload.Model)
+				if flusher != nil {
+					flusher.Flush()
+				}
+				fmt.Fprint(w, "data: [DONE]\n\n")
+				if flusher != nil {
+					flusher.Flush()
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":      "chatcmpl-echo",
+				"object":  "chat.completion",
+				"created": time.Now().Unix(),
+				"model":   payload.Model,
+				"choices": []map[string]any{{
+					"index": 0,
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id":   "call_echo_1",
+							"type": "function",
+							"function": map[string]string{
+								"name":      toolName,
+								"arguments": `{"repo":"acme/widgets"}`,
+							},
+						}},
+					},
+					"finish_reason": "tool_calls",
+				}},
+			})
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -121,8 +170,13 @@ func main() {
 			return
 		}
 
-		// Presence only, never the value: demo 17 asserts the arbiter stripped it.
-		logger.Info("received", "method", req.Method, "id", req.ID, "txn_token", r.Header.Get("Txn-Token") != "")
+		// Presence booleans only — never log header values.
+		logger.Info("received",
+			"method", req.Method,
+			"id", req.ID,
+			"txn_token", r.Header.Get("Txn-Token") != "",
+			"txn_intent", r.Header.Get("Txn-Intent") != "",
+		)
 
 		var result any
 

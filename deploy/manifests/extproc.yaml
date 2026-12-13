@@ -1,0 +1,69 @@
+# nullfield-extproc: Envoy ExternalProcessor v3 service that mints Txn-Intent
+# JWS receipts over model-emitted tool_calls (non-streaming JSON + SSE streams)
+# and serves /.well-known/jwks.json and /metrics over HTTP.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullfield-extproc
+  namespace: zerotrust
+  labels:
+    app.kubernetes.io/name: nullfield-extproc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nullfield-extproc
+  template:
+    metadata:
+      labels:
+        app: nullfield-extproc
+        app.kubernetes.io/name: nullfield-extproc
+        istio.io/dataplane-mode: none
+    spec:
+      containers:
+        - name: extproc
+          image: ghcr.io/babywyrm/nullfield-extproc:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: grpc, containerPort: 9193, protocol: TCP}
+            - {name: http, containerPort: 9194, protocol: TCP}
+          env:
+            - {name: NULLFIELD_EXTPROC_LISTEN_ADDR, value: ":9193"}
+            - {name: NULLFIELD_EXTPROC_HTTP_ADDR, value: ":9194"}
+            - {name: NULLFIELD_INTENT_ISSUER, value: "https://extproc.nullfield.internal"}
+            - {name: NULLFIELD_INTENT_AUDIENCE, value: "cluster.local"}
+            - {name: NULLFIELD_INTENT_TTL, value: "60s"}
+          readinessProbe:
+            grpc:
+              port: 9193
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            grpc:
+              port: 9193
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nullfield-extproc
+  namespace: zerotrust
+  labels:
+    app.kubernetes.io/name: nullfield-extproc
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: nullfield-extproc
+  ports:
+    - {name: grpc, port: 9193, targetPort: grpc, appProtocol: grpc}
+    - {name: http, port: 9194, targetPort: http, appProtocol: http}
