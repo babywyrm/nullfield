@@ -4,7 +4,8 @@ How nullfield behaves as an `ext_authz` decision service: where the caller's
 identity comes from, how the three modes differ, and where the request body
 stops being readable.
 
-For the traffic shape, see [traffic-flow.md](traffic-flow.md#kubernetes--istio-ambient-ext_authz-decision-service).
+For the complete five-fact system view, see [end-to-end-ensemble.md](end-to-end-ensemble.md).
+For the traffic shape, see [traffic-flow.md](traffic-flow.md#kubernetes--istio-ambient-ext_authz--ext_proc--tetragon-posture).
 For the gates themselves, see [policy-eval.md](policy-eval.md).
 
 ---
@@ -103,9 +104,11 @@ source.principal present?
                             stay distinguishable
 ```
 
-The certificate wins where both are present. The two attesters are named
-separately because the binding differs: a certificate depends on TLS, a header
-depends on a deployed filter. Same identity, different worth.
+The certificate wins where both are present. When Teleport Machine ID (`tbot`)
+or App Access fronts a call, `TeleportAttester` records `attester: teleport`;
+on the kernel stream, `nullfield-tetragon` resolves `(namespace, pod, uid)` to
+the pod's ServiceAccount and records `attester: tetragon-ebpf`. Same SPIFFE
+principal namespace, distinct provenance labels.
 
 ---
 
@@ -192,3 +195,40 @@ The in-process guard remains in both cases, as defence in depth for anyone
 running `true` while enforcing — which is what a reference OPA deployment in the
 test mesh does. Measured there: a decision rendered on 8192 bytes of a
 20109-byte request.
+
+---
+
+## Response-Path Intent Minting (`nullfield-extproc` `:9193`)
+
+`ext_authz` only sees requests. When an inference gateway or waypoint needs to
+bind LLM-proposed `tool_calls` into a cryptographic `Txn-Intent` receipt, Envoy
+chains `nullfield-extproc` (`:9193`) on the response leg:
+
+```mermaid
+flowchart LR
+  LLM["Upstream LLM<br/>(OpenAI / Anthropic / Ollama / Bedrock)"]
+  EP["nullfield-extproc :9193"]
+  Caller["Agent Pod"]
+
+  LLM -->|1. ResponseHeaders| EP
+  Note1["Always strip upstream Txn-Intent header"] -.-> EP
+  LLM -->|2a. Buffered JSON body| EP -->|Add Header: Txn-Intent: JWS| Caller
+  LLM -->|2b. Streaming SSE chunks<br/>(forwarded with zero buffering lag)| EP -->|Inject event: nullfield.intent<br/>before data: [DONE]| Caller
+```
+
+---
+
+## Multi-Node Posture Readiness (`PostureSync`)
+
+On multi-node clusters (EKS, GKE, AKS, `k3s`), `nullfield-extauthz` checks an
+in-memory `posture.Mirror` synced from `nullfield-controller` (`:9092`) so
+`CheckAuthorization` never makes a network hop:
+
+```mermaid
+stateDiagram-v2
+  [*] --> NOT_SERVING: nullfield-extauthz starts with NULLFIELD_CONTROLLER_ADDR
+  NOT_SERVING --> SERVING: WatchTaints initial snapshot_complete received
+  SERVING --> SERVING: Live taint / clear delta applied in memory
+  SERVING --> RECONNECTING: Controller stream drops (retain unexpired taints, keep enforcing)
+  RECONNECTING --> SERVING: Re-synced snapshot applied
+```

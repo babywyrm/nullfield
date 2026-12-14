@@ -1,14 +1,35 @@
 # Policy Evaluation Chain
 
-How nullfield decides whether to forward or reject a `tools/call` request.
+How nullfield decides whether to forward, modify, hold, or reject a request
+across MCP (`Transport A`), REST/raw sockets (`Transport B`), host file/exec
+events (`Transports C, D`), and LLM inference (`Transport E`).
 
-Most of this describes proxy mode; see [Two Entries, Different Chains](#two-entries-different-chains)
-for which gates the `ext_authz` decision service shares with it. Companions:
-[traffic-flow.md](traffic-flow.md) and [mesh-arbiter.md](mesh-arbiter.md).
+Companions: [end-to-end-ensemble.md](end-to-end-ensemble.md),
+[traffic-flow.md](traffic-flow.md), and [mesh-arbiter.md](mesh-arbiter.md).
 
 ---
 
-## The Nine Gates
+## Unified Gate Sequence (Visual Overview)
+
+```mermaid
+flowchart LR
+  Req["Inbound Call<br/>(Proxy :9090 or ext_authz :9191)"]
+  G0["0. POSTURE<br/>Tetragon run/principal clean?"]
+  G1["1. IDENTITY & RUN TOKEN<br/>Bearer JWT · Txn-Token (req_wl, txn)"]
+  G2["2. HTTP SIGNATURE<br/>RFC 9530 Digest + RFC 9421 == cnf.jkt"]
+  G3["3. REGISTRY<br/>MCP tool registered?"]
+  G4["4. INTENT<br/>Txn-Intent JWS + JCS args_sha256 + slot"]
+  G5["5. CIRCUIT / INTEGRITY<br/>Run call/duration & session bounds"]
+  G6["6. POLICY ENGINE (CEL)<br/>ALLOW · DENY · HOLD · SCOPE · BUDGET"]
+  G7["7. RATE · BUDGET · VELOCITY<br/>Shared per-run (txn) & per-principal quotas"]
+  Act["Audit + Forward<br/>(Strip internal headers, SCOPE credentials)"]
+
+  Req --> G0 --> G1 --> G2 --> G3 --> G4 --> G5 --> G6 --> G7 --> Act
+```
+
+---
+
+## Classic Proxy Gate Detail (`tools/call`)
 
 ```text
 tools/call request
@@ -148,12 +169,18 @@ For each rule in policy.rules:
     ├─ Does rule.when match the identity (type, provider, claims)?
     │   NO  ──► skip this rule
     │
+    ├─ Does rule.requireIntent == true and verified Txn-Intent is nil?
+    │   YES ──► DENY (gate: intent, reason_class: intent_missing)
+    │
     ├─ Does rule.celExpression evaluate to true?
     │   NO    ──► skip this rule
     │   ERROR ──► DENY (expression_error), never skip
     │
     ├─ Does rule.requireIdentity == true and identity is nil?
     │   YES ──► DENY (identity required but missing)
+    │
+    ├─ Do per-rule identity / OBO delegation guards (requireActChain, maxDepth, audienceMustNarrow) pass?
+    │   NO  ──► skip this rule (so a stricter rule can fall through to a narrower rule)
     │
     └─ MATCH FOUND
         ├─ rule.action == ALLOW  ──► forward (check budget if present)
@@ -172,15 +199,17 @@ compile and return a bool, or the policy refuses to load.
 
 | Field | Value |
 |---|---|
-| `request.method` | MCP method, e.g. `tools/call` |
-| `request.tool` | tool name |
-| `request.arguments` | the call's arguments, as a map |
-| `request.transport` | `A` for MCP, `B` for wire API traffic |
-| `request.target` | host acted on, from Host, checked against the routed Service where DNS names one ([why](../mesh-integration.md#host-is-the-callers-claim)); set by ext_authz, empty on the proxy |
-| `request.operation` | `METHOD /path`; set by ext_authz, empty on the proxy |
-| `request.action`, `request.params` | the [operation map](../operation-maps.md)'s name and path parameters; absent when no map names the call |
+| `request.method` | MCP method (e.g. `tools/call`) or HTTP method |
+| `request.tool` | MCP tool name (empty on non-MCP transports) |
+| `request.arguments` | Call arguments map: MCP `arguments`, LLM metadata (`model`, `stream`, `tool_names`, `max_tokens`) on `Transport E`, or Tetragon metadata (`pod_labels`, `in_init_tree`, `argv`, `flags`, `tracing_policy`) on `Transports B/C/D` |
+| `request.transport` | `A` (MCP), `B` (wire REST API / raw `tcp_connect`), `C` (file open kprobe/LSM), `D` (subprocess `execve` / `linux_binprm`), `E` (LLM inference) |
+| `request.target` | Host/path/binary acted on (verified Service host on `A/B/E`, file path on `C`, binary path on `D`, `ip:port` on `tcp_connect`) |
+| `request.target_ip` | Canonical IP parsed from `request.target` (empty when non-IP); pairs with CEL `isIP(request.target_ip) && cidr("10.0.0.0/8").containsIP(request.target_ip)` |
+| `request.operation` | `METHOD /path` on HTTP/inference, `execve` on `D`, `file.open` on `C`, `tcp.connect` on `B` kprobes |
+| `request.action`, `request.params` | [Operation map](../operation-maps.md) action name and extracted path parameters |
 | `request.identity` | `subject`, `issuer`, `type`, `provider`, `scopes`, `groups`, `claims`; absent when unauthenticated |
-| `request.run` | `id`, `workload`, `presenter`, `context` from a verified [run token](../identity-policy.md#run-tokens-ext_authz); absent without one |
+| `request.run` | `id` (`txn`), `workload` (`req_wl`), `presenter`, `context` (`tctx`) from a verified [run token](../identity-policy.md#run-tokens-ext_authz) |
+| `request.intent` | `jti`, `issuer`, `model`, `run_id`, `workload` from a verified [`Txn-Intent` receipt](../signed-intent.md); absent without one |
 
 ```yaml
 - action: ALLOW
@@ -287,11 +316,16 @@ The gates that do run differ in two ways:
 `arbiter.decision` events carry a `gate` field with one of:
 
 ```text
-translate   the request could not be read whole (body_truncated)
-registry    the tool is not in the registry
-policy      the rule engine decided
-budget      the matched rule's budget is exhausted or cannot be charged
-anomaly     call velocity exceeded a DENY threshold
+translate       the request could not be read whole (body_truncated) or Host mismatched target
+posture         the run or workload principal is tainted by a Tetragon host violation (host_tainted)
+identity        Bearer JWT or Txn-Token failed verification or req_wl binding
+http_signature  RFC 9530 Content-Digest or RFC 9421 Signature / cnf.jkt PoP check failed
+registry        the MCP tool is not in the ToolRegistry
+intent          Txn-Intent JWS missing, invalid, unbound, JCS-mismatched, or replayed
+circuit         per-run call count or duration limit tripped
+policy          the CEL / rule engine decided (allowed, policy_denied, default_deny, expression_error)
+budget          rate or token/call quota exhausted (perIdentity or shared perSession txn)
+anomaly         call velocity exceeded a DENY threshold
 ```
 
 A `velocity_limit` alert that only logs is a separate `anomaly.velocity` event.

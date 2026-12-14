@@ -101,8 +101,9 @@ The decision service is the newest and differs most: nothing flows through it,
 no pod is modified, and the caller is identified from the mesh rather than from
 a token it presents — so a workload cannot claim to be something else. It also
 runs genuinely read-only, recording what enforcement *would* have done against
-production traffic. The cost is that `ext_authz` sees requests only, so it
-cannot inspect responses or modify requests. See
+production traffic. The cost is that `ext_authz` alone sees requests only; pair it with
+`nullfield-extproc` (`:9193`) when you also want `Txn-Intent` receipts minted on
+LLM responses. See
 [mesh-integration.md](docs/mesh-integration.md#istio-ambient--nullfield-as-an-ext_authz-decision-service).
 
 ---
@@ -113,7 +114,8 @@ cannot inspect responses or modify requests. See
 
 - [Quickstart](docs/quickstart.md) — scenario-driven walkthrough, local first
 - [Arbiter model](docs/arbiter-model.md) — the five actions, the decision chain, YAML, error codes
-- [Architecture](docs/architecture.md) — how the pieces fit, and the two front doors
+- [Architecture](docs/architecture.md) — how the pieces fit across HTTP, Envoy, and Tetragon
+- [Architecture exhibits](docs/diagrams/end-to-end-ensemble.md) — visual flows for the 5-fact ensemble, PoP/`Txn-Intent` bindings, and kernel posture
 
 **Deploying**
 
@@ -132,7 +134,8 @@ cannot inspect responses or modify requests. See
 - [Signed intent](docs/signed-intent.md) — RFC 8785 JCS + `Txn-Intent` JWS receipts over buffered and SSE LLM `tool_calls`
 - [Agentic flows](docs/agentic-flows.md) — compiling a least-privilege flow into L7 policy, registry, and Tetragon `TracingPolicyNamespaced` kernel guards
 
-**Diagrams** — [traffic flow](docs/diagrams/traffic-flow.md) ·
+**Diagrams** — [ensemble](docs/diagrams/end-to-end-ensemble.md) ·
+[traffic flow](docs/diagrams/traffic-flow.md) ·
 [policy evaluation](docs/diagrams/policy-eval.md) ·
 [mesh arbiter](docs/diagrams/mesh-arbiter.md)
 

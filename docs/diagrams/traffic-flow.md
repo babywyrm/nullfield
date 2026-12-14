@@ -2,8 +2,10 @@
 
 How traffic flows through nullfield in each deployment mode.
 
-Companions: [policy-eval.md](policy-eval.md) for what happens once a request is
-inside, and [mesh-arbiter.md](mesh-arbiter.md) for the ambient profile in depth.
+Companions: [end-to-end-ensemble.md](end-to-end-ensemble.md) for the complete
+five-fact runtime sequence, [policy-eval.md](policy-eval.md) for what happens
+once a request is inside, and [mesh-arbiter.md](mesh-arbiter.md) for the ambient
+profile in depth.
 
 ---
 
@@ -120,57 +122,67 @@ Cilium eBPF (kernel level, no sidecar):
 
 ---
 
-## Kubernetes — Istio ambient (`ext_authz` decision service)
+## Kubernetes — Istio ambient (`ext_authz` + `ext_proc` + Tetragon posture)
 
-The only profile where nullfield is neither inside the pod nor in the request
-path. The waypoint pauses each request, asks nullfield, and acts on the answer.
+No sidecar is injected into application pods. The namespace waypoint consults
+`nullfield-extauthz` on requests, optionally consults `nullfield-extproc` on LLM
+responses to mint `Txn-Intent` receipts, and mirrors kernel posture taints from
+`nullfield-tetragon` via `nullfield-controller`.
 
-```text
-┌──────────────┐                          ┌──────────────┐
-│ Client Pod   │                          │ App Pod      │
-│              │                          │              │
-│  (no sidecar)│                          │ (no sidecar) │
-└──────┬───────┘                          └──────▲───────┘
-       │                                         │
-       │ HBONE (mTLS, ztunnel)                   │ plain HTTP
-       ▼                                         │
-┌──────────────────────────────────────────────────────────┐
-│  Waypoint (Envoy, one per namespace)                     │
-│                                                          │
-│    terminate HBONE ──► ext_authz filter ──► route ───────┼──►
-│                              │                           │
-└──────────────────────────────┼───────────────────────────┘
-                               │ gRPC CheckRequest
-                               │ (method, path, headers, body)
-                               ▼
-                    ┌──────────────────────┐
-                    │ nullfield-extauthz   │
-                    │ :9191                │
-                    │                      │
-                    │  ├─ translate        │
-                    │  ├─ attest workload  │
-                    │  ├─ truncation guard │
-                    │  ├─ policy           │
-                    │  └─ audit            │
-                    └──────────────────────┘
-                               │ OK / Denied
-                               └──────────► back to the filter
+```mermaid
+flowchart TB
+  Client["Agent Pod (no sidecar)<br/>monitored by Tetragon eBPF"]
+  ZT["ztunnel (L4 HBONE mTLS)"]
+  WP["Namespace Waypoint (Envoy)<br/>Lua peer_principal -> ext_authz -> ext_proc"]
+  EA["nullfield-extauthz :9191<br/>Posture · PoP · Intent · Policy · Budget"]
+  EP["nullfield-extproc :9193<br/>Mints Txn-Intent (Header / SSE)"]
+  Tet["nullfield-tetragon DaemonSet<br/>Transports B · C · D"]
+  Ctrl["nullfield-controller :9092<br/>PostureSync + CRD Watcher"]
+  Up["LLM Gateway or MCP Server"]
 
-The response never passes through nullfield. Nothing does.
+  Client -->|HBONE mTLS| ZT --> WP
+  WP <-->|gRPC CheckRequest| EA
+  WP <-->|gRPC ResponseBody / SSE| EP
+  WP -->|plain HTTP after allow| Up
+  Client -.->|syscalls / kprobes| Tet
+  Tet -->|ReportTaint| Ctrl
+  Ctrl -->|WatchTaints mirror| EA
 ```
 
 What each layer handles:
 
 ```text
-ztunnel           mTLS, L4 identity, HBONE transport
-waypoint          L7 routing, calls the decision service
-nullfield         MCP tool policy, attested provenance, audit
-nobody            response inspection - ext_authz sees requests only
+ztunnel             mTLS, L4 SPIFFE identity, HBONE transport
+waypoint            L7 routing, Lua peer_principal bridge, calls ext_authz & ext_proc
+nullfield-extauthz  Posture check, RFC 9421 PoP, Txn-Intent verify, MCP/REST/LLM policy, budget
+nullfield-extproc   Response-path Txn-Intent JWS minting (buffered JSON + streaming SSE)
+nullfield-tetragon  Kernel exec/file/socket posture taints synced via nullfield-controller
 ```
 
-Deployment count: **one nullfield per namespace**, not one per pod. No
-application pod is modified, which is the operational argument for this profile
-and the reason it can be added to a running namespace.
+Deployment count: **one decision service per namespace** (plus one
+`nullfield-tetragon` pod per node when host posture is enabled), not one sidecar
+per workload pod.
 
 See [mesh-arbiter.md](mesh-arbiter.md) for how identity reaches the decision
-service, how the three modes differ, and where the buffer boundary sits.
+service, how `ext_proc` signs streaming responses, and where the buffer boundary
+sits.
+
+---
+
+## Standalone Signed Inference & MCP Proxy (no Envoy, no mesh)
+
+Every cryptographic and policy primitive also runs inside standalone
+`cmd/nullfield` (`:9090`) with zero dependency on Envoy or a service mesh:
+
+```mermaid
+flowchart LR
+  Agent["Agent Process<br/>Txn-Token + RFC 9421 Key"]
+  InfProxy["nullfield :9090 (Inference Front Door)<br/>Verifies PoP + Transport E Policy<br/>Mints Txn-Intent on JSON & SSE"]
+  LLM["Ollama / OpenAI / Anthropic / Bedrock"]
+  MCPProxy["nullfield :9090 (MCP Front Door)<br/>Verifies PoP + GateIntent (JCS)<br/>Applies HOLD · SCOPE · BUDGET"]
+  MCP["MCP Tool Server :8080"]
+
+  Agent -->|POST /v1/chat/completions| InfProxy -->|clean HTTP| LLM
+  LLM -->|tool_calls| InfProxy -->|Txn-Intent receipt| Agent
+  Agent -->|POST /mcp + Txn-Intent| MCPProxy -->|scoped secret injected| MCP
+```

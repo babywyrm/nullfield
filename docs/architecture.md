@@ -4,30 +4,48 @@ How nullfield works internally: the request lifecycle, the decision chain, and w
 
 ---
 
-## Two Front Doors
+## Runtime Topology: Edge Adapters Over One Core
 
-nullfield has two inbound adapters sharing one decision core.
+`nullfield` normalizes HTTP, Envoy gRPC, and Cilium Tetragon kernel streams at
+the edge into one shared decision core (`pkg/gates` + `pkg/policy`):
 
-```text
-  HTTP proxy (:9090)  ─┐
-                       ├─►  IDENTITY ─► REGISTRY ─► ... ─► POLICY ─►  Decision
-  ext_authz (:9191)   ─┘
+```mermaid
+flowchart LR
+  subgraph EdgeIn["Edge Adapters (Inbound)"]
+    Proxy["cmd/nullfield (:9090)<br/>HTTP Proxy (Transports A, B, E)"]
+    ExtA["cmd/nullfield-extauthz (:9191)<br/>Envoy ext_authz (Transports A, B, E)"]
+    Tet["cmd/nullfield-tetragon<br/>Tetragon Unix Socket (Transports B, C, D)"]
+  end
+
+  subgraph Core["Shared Decision Core"]
+    Gates["pkg/gates + pkg/policy<br/>Posture · PoP · Registry · Intent · CEL · Budget"]
+  end
+
+  subgraph EdgeOut["Edge Actuators & Control Plane"]
+    ExtP["cmd/nullfield-extproc (:9193)<br/>Mints Txn-Intent (JSON Header / SSE)"]
+    Ctrl["cmd/nullfield-controller (:9092 / :9093)<br/>CRD Reconciler + PostureSync + Holds/Budgets"]
+    Comp["cmd/nullfield-compile<br/>AgenticFlow -> Policy + TracingPolicyNamespaced"]
+  end
+
+  Proxy --> Gates
+  ExtA --> Gates
+  Tet --> Gates
+  Gates --> ExtP
+  Gates <--> Ctrl
+  Comp -.-> Ctrl
 ```
 
-**Proxy mode** puts nullfield in the request path. It reads the JSON-RPC body, runs the chain, and forwards or refuses. This is the original shape, the only one available without a mesh, and the only one that can modify a request or see a response.
+**Proxy mode (`cmd/nullfield`)** puts `nullfield` in the HTTP request/response path. It mediates MCP (`Transport A`), REST (`Transport B`), and LLM inference (`Transport E`), verifies RFC 9421 PoP and `Txn-Intent`, mints `Txn-Intent` on LLM responses, and applies `HOLD`, `SCOPE` credential injection, and `BUDGET` without requiring Envoy or a mesh.
 
-**`ext_authz` mode** puts nullfield beside the path. A service-mesh waypoint calls it over gRPC with the request's attributes, and nullfield answers. Nothing flows through it.
+**Mesh / Gateway mode (`cmd/nullfield-extauthz` + `cmd/nullfield-extproc`)** puts `nullfield` beside Envoy or an Istio ambient waypoint. `ext_authz` (`:9191`) evaluates requests against mesh-attested workload identity and mirrored posture taints; `ext_proc` (`:9193`) signs LLM-proposed `tool_calls` into `Txn-Intent` receipts on the response leg.
 
-The decision chain below is shared and unchanged. What differs is what surrounds it:
-
-| | Proxy | `ext_authz` |
+| | Proxy (`cmd/nullfield`) | Mesh / Gateway (`ext_authz` + `ext_proc`) |
 |---|---|---|
-| Entrypoint | `cmd/nullfield` | `cmd/nullfield-extauthz` |
-| Inbound adapter | `pkg/proxy` | `pkg/extauthz` |
-| Caller identity | a token the caller presents (`pkg/identity`) | attested from the mesh (`pkg/identity.WorkloadAttester`) |
-| Sees the response | yes | no |
-| Can modify the request | yes (`SCOPE`) | no |
-| Read-only operation | not meaningfully | yes — observe mode with counterfactuals |
+| Inbound adapter | `pkg/proxy` | `pkg/extauthz` + `pkg/extproc` |
+| Caller identity | Bearer JWT / `Txn-Token` + RFC 9421 PoP | Mesh SPIFFE / Teleport attestation + `Txn-Token` + RFC 9421 PoP |
+| Sees LLM response (`Txn-Intent` mint) | yes (built-in) | yes (when `nullfield-extproc` `:9193` is chained) |
+| Can modify request (`SCOPE` credentials) | yes | no (`ext_authz` is request-decision only) |
+| Read-only shadow rollout | via `observe` policy mode | yes — `observe` mode with `counterfactual: DENY` |
 
 Both adapters need to read an MCP `tools/call`, which is why the JSON-RPC envelope lives in `pkg/mcp` rather than inside `pkg/proxy`. Having one front door import the other would drag policy, identity, audit and scope along transitively for the sake of two structs and a parse.
 
@@ -107,20 +125,27 @@ Why this order:
 
 | Package | Responsibility |
 |---------|---------------|
-| `cmd/nullfield` | Entrypoint for proxy mode. Loads config, wires dependencies, starts HTTP servers. |
-| `cmd/nullfield-extauthz` | Entrypoint for decision-service mode. Serves the Envoy `ext_authz` gRPC API and a health service. |
-| `pkg/mcp` | The JSON-RPC 2.0 envelope MCP rides on. Shared by both front doors, which is why it is not inside `pkg/proxy`. |
-| `pkg/proxy` | Reverse proxy handler with decision chain (`handler.go`). Re-exports `pkg/mcp` types as aliases (`mcp.go`). |
-| `pkg/extauthz` | Envoy `CheckRequest` translation, truncation guard, response construction, gRPC server. |
-| `pkg/identity` | Extract Bearer token from request header. Verify identity (noop in dev, JWKS in prod). Context propagation. Workload attestation from mesh peer identity (`attest.go`). |
-| `pkg/registry` | File-backed tool allowlist. `IsRegistered()` is the gate. Thread-safe for reload, but nothing reloads it — unlike policy, a registry change needs a restart. |
-| `pkg/circuit` | Per-session call count + duration tracking. Allow/Record/Sweep lifecycle. |
-| `pkg/policy` | Rule engine interface (`engine.go`). First-match ALLOW/DENY evaluator (`rules.go`). YAML policy loader (`loader.go`). |
-| `pkg/audit` | Structured JSON event emitter. Event types: mcp.request, tool.allowed, tool.denied, identity.failed, circuit.tripped. |
-| `pkg/credentials` | Secret provider interface for credential injection (env, static, Vault). |
-| `pkg/anomaly` | Velocity tracker — per-identity tool call rate detection with sliding window. |
-| `api/v1alpha1` | Go type definitions for NullfieldPolicy, ToolRegistry, and related CRD structures. |
-| `internal/config` | Environment variable loading with defaults and validation. |
+| `cmd/nullfield` | Standalone HTTP proxy (`:9090` traffic, `:9091` health/metrics). Mediates MCP, REST, and LLM inference, including RFC 9421 PoP and `Txn-Intent` mint/verify. |
+| `cmd/nullfield-extauthz` | Envoy/Istio `ext_authz` gRPC server (`:9191` gRPC, `:9192` `/metrics`) with `PostureSync` mirror. |
+| `cmd/nullfield-extproc` | Envoy `ext_proc` gRPC response processor (`:9193` gRPC, `:9194` health/metrics/JWKS) minting `Txn-Intent` JWS receipts over JSON and SSE LLM responses. |
+| `cmd/nullfield-tetragon` | Node-local DaemonSet (`:9192` health/metrics) streaming Cilium Tetragon kernel events (`Transports B, C, D`) and reporting posture taints. |
+| `cmd/nullfield-controller` | Cluster coordinator (`:9091` health/metrics, `:9092` gRPC, `:9093` admin API) running CRD reconciliation, `PostureSync`, holds, and shared budgets. |
+| `cmd/nullfield-compile` | Offline CLI compiler translating `AgenticFlow` YAML into `NullfieldPolicy`, `ToolRegistry`, mesh/network policies, and `TracingPolicyNamespaced`. |
+| `cmd/nullfield-injector` | Kubernetes mutating admission webhook (`:8443`) for sidecar injection. |
+| `pkg/gates` | Shared gate pipeline (`GatePosture`, `GateRegistry`, rate, budget, velocity) shared by proxy, `ext_authz`, and `nullfield-tetragon`. |
+| `pkg/policy` | First-match rule engine (`rules.go`) and cost-bounded CEL evaluator (`cel.go`, including `ext.Network()` CIDR functions). |
+| `pkg/identity` | JWKS Bearer verification, OBO `act` chains, `Txn-Token` (`req_wl`, `txn`, `tctx`, `cnf.jkt`), and workload attestation (`mesh-spiffe`, `mesh-header`, `teleport`). |
+| `pkg/httpsig` | RFC 9530 `Content-Digest` and RFC 9421 HTTP Message Signatures (`ed25519`, `ecdsa-p256-sha256`) with RFC 7800 `cnf.jkt` PoP binding and nonce replay cache. |
+| `pkg/inference` | Provider-agnostic LLM request (`OpenAI`, `Anthropic`, `Ollama`, `Bedrock Converse`) and JSON/SSE `tool_calls` response parser (`Transport E`). |
+| `pkg/intent` | RFC 8785 JCS canonicalizer and `Txn-Intent` (`txnintent+jwt`) `EdDSA`/`ES256` signer, JWKS publisher, and single-use `(jti, slot)` verifier. |
+| `pkg/posture` | TTL-bounded run/principal taint store and `PostureSync` gRPC server, reporter, and `WatchTaints` mirror. |
+| `pkg/tetragon` & `internal/tetragonpb` | Zero-dependency `protowire` Tetragon client, pod-UID-cached ServiceAccount resolver (`tetragon-ebpf`), and `Transport B/C/D` event translator. |
+| `pkg/flow` & `pkg/crdwatcher` | `AgenticFlow` compiler and Kubernetes reconciler (`ConfigMap` + `NetworkPolicy`, Istio/Cilium/Linkerd, and `TracingPolicyNamespaced`). |
+| `pkg/mcp` & `pkg/operations` | JSON-RPC 2.0 MCP parser and REST path-to-action operation maps. |
+| `pkg/proxy`, `pkg/extauthz`, `pkg/extproc` | Protocol adapters for HTTP reverse proxying, Envoy `ext_authz`, and Envoy `ext_proc`. |
+| `pkg/audit` & `pkg/signals` | Structured JSON/Prometheus/OTLP emitters plus Kubernetes `Event` and HMAC-signed webhook signals. |
+| `pkg/credentials`, `pkg/scope`, `pkg/hold`, `pkg/budget`, `pkg/circuit`, `pkg/anomaly`, `pkg/registry` | Credential brokering, parameter scoping/redaction, human-in-the-loop holds, quotas, circuit breakers, velocity detection, and tool allowlists. |
+| `api/v1alpha1` | Go schema definitions for `NullfieldPolicy`, `ToolRegistry`, and controller protobufs. |
 
 ---
 
@@ -160,11 +185,15 @@ The sidecar connects to the controller via the `NullfieldController` gRPC servic
 | `CreateHold` | Sidecar delegates a HOLD decision to the controller |
 | `CheckBudget` | Sidecar checks/increments a shared budget counter |
 | `ReportEvent` | Sidecar forwards audit events for aggregation and alerting |
+| `PostureSync.ReportTaint` / `ClearTaint` | `nullfield-tetragon` reports host taints; operators clear via `DELETE /admin/posture/{key}` |
+| `PostureSync.WatchTaints` | Streams initial taint snapshot + live taint/clear deltas to `nullfield-extauthz` and `nullfield-tetragon` |
 
 ### Failure modes
 
 | Scenario | Behavior | Rationale |
 |----------|----------|-----------|
+| Controller unreachable at `ext_authz` startup (`PostureSync`) | **Fail closed** (`NOT_SERVING` readiness) | Prevents a newly scheduled `ext_authz` replica from admitting calls for an already-tainted pod |
+| Controller stream drops after sync (`PostureSync`) | **Retain taints** in memory + reconnect | Active taints continue blocking tainted principals with zero request-path latency |
 | Controller unreachable, BUDGET check | Fail open — allow the call | Availability over precision; local circuit breaker still enforces per-session limits |
 | Controller unreachable, HOLD check | Fail closed — deny the call | HOLD exists to gate dangerous actions; allowing without approval defeats the purpose |
 | Controller unreachable, event reporting | Fail open — log locally, drop gRPC send | Audit events are still emitted to stdout; alerting degrades but enforcement doesn't |
@@ -173,26 +202,30 @@ The sidecar connects to the controller via the `NullfieldController` gRPC servic
 
 ## Layered Security Model
 
-nullfield implements defense in depth through four layers:
+`nullfield` enforces defense in depth across five implemented layers:
 
 ```text
-┌─────────────────────────────────────────────────────┐
-│  L4: Agentic Flow Control (partially implemented)   │
-│  AgenticFlow intent, identity chaining, HITL,       │
-│  delegation depth limits, compiled control outputs   │
-├─────────────────────────────────────────────────────┤
-│  L3: Tool Governance (implemented)                  │
-│  Tool registry, approval gates, lifecycle,           │
-│  rug-pull detection                                  │
-├─────────────────────────────────────────────────────┤
-│  L2: Identity-Aware Policy (implemented)             │
-│  Different rules for human vs agent vs autonomous,   │
-│  tenant scoping, identity type in policy rules       │
-├─────────────────────────────────────────────────────┤
-│  L1: Traffic Enforcement (implemented)              │
-│  Tool registry, policy engine, circuit breaker,      │
-│  structured audit, rate limiting                     │
-└─────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│  L4: Compiled AgenticFlow Contracts (implemented)        │
+│  Single YAML compiles to NullfieldPolicy, ToolRegistry,  │
+│  NetworkPolicy, mesh authz, and TracingPolicyNamespaced  │
+├──────────────────────────────────────────────────────────┤
+│  L3: Cryptographic Inference & Intent (implemented)      │
+│  Transport E LLM mediation, RFC 9421 + cnf.jkt PoP,      │
+│  RFC 8785 JCS + single-use Txn-Intent JWS receipts       │
+├──────────────────────────────────────────────────────────┤
+│  L2: Tool Governance & Credential Broker (implemented)   │
+│  ToolRegistry, HITL HOLD, SCOPE credential injection,    │
+│  response redaction, shared per-run (txn) budgets        │
+├──────────────────────────────────────────────────────────┤
+│  L1: Attested Workload & Delegation Policy (implemented) │
+│  SPIFFE / Teleport attestation, Txn-Token (req_wl, tctx),│
+│  OBO act-chain narrowing, CEL policy engine              │
+├──────────────────────────────────────────────────────────┤
+│  L0: Continuous Kernel Host Posture (implemented)        │
+│  Cilium Tetragon eBPF (monitor, sigkill, lsm-override),  │
+│  pod-UID SA resolution, multi-node PostureSync taints    │
+└──────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -203,7 +236,8 @@ Visual references, kept separate so they can be read on their own:
 
 | Diagram | Covers |
 |---------|--------|
-| [Traffic flow](diagrams/traffic-flow.md) | Every deployment profile: local, bare, Istio sidecar, Linkerd, Cilium, Istio ambient |
-| [Policy evaluation](diagrams/policy-eval.md) | The nine gates, the five actions, and how the two front doors run different chains |
-| [Mesh arbiter](diagrams/mesh-arbiter.md) | Where attested identity comes from, the three modes, and the request-body boundary |
-| [Agentic flows](agentic-flows.md) | Compiling a least-privilege flow into policy and registry |
+| [End-to-end ensemble](diagrams/end-to-end-ensemble.md) | **Start here:** 5-fact ensemble, full run sequence, cryptographic PoP/`Txn-Intent` bindings, and multi-node posture loop |
+| [Traffic flow](diagrams/traffic-flow.md) | Every deployment profile: local, bare, standalone signed-inference proxy, Istio sidecar, Linkerd, Cilium, Istio ambient |
+| [Policy evaluation](diagrams/policy-eval.md) | Unified gate sequence, `Transports A–E` CEL vocabulary, and `Proxy` vs `ext_authz` chains |
+| [Mesh arbiter](diagrams/mesh-arbiter.md) | Waypoint peer-principal Lua bridge, `ext_proc` response signing, `PostureSync` readiness, and buffer boundaries |
+| [Agentic flows](agentic-flows.md) | Compiling a least-privilege flow into L7 policy, registry, mesh controls, and `TracingPolicyNamespaced` |
