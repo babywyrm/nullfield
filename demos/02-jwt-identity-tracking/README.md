@@ -16,12 +16,12 @@ the tokens expire in an hour.
 
 The generator mints seven tokens. One of them is the interesting one:
 
-| Token | Why it should be refused |
-|---|---|
-| `forged-token.txt` | **Correct claims, correct `kid`, signed by a key the JWKS never published** |
-| `expired-token.txt` | `exp` in the past |
-| `wrong-issuer-token.txt` | `iss` is another IdP |
-| `wrong-audience-token.txt` | `aud` names someone else |
+| Token                      | Why it should be refused                                                    |
+| -------------------------- | --------------------------------------------------------------------------- |
+| `forged-token.txt`         | **Correct claims, correct `kid`, signed by a key the JWKS never published** |
+| `expired-token.txt`        | `exp` in the past                                                           |
+| `wrong-issuer-token.txt`   | `iss` is another IdP                                                        |
+| `wrong-audience-token.txt` | `aud` names someone else                                                    |
 
 The forged one is the assertion that matters. Every other refusal could be
 produced by a verifier that reads claims and never checks a signature. Only a
@@ -37,11 +37,11 @@ the test checks the audit trail says `alice@example.com` and not a
 
 Same tool, same registry, same upstream. Only the token differs:
 
-| Caller | `cost.check_usage` | `tenant.delete_tenant` |
-|---|---|---|
-| human in `mcp-writers` | allowed | allowed |
-| agent | allowed | **denied** (`-32000`) |
-| autonomous | **denied** | **denied** |
+| Caller                 | `cost.check_usage` | `tenant.delete_tenant` |
+| ---------------------- | ------------------ | ---------------------- |
+| human in `mcp-writers` | allowed            | allowed                |
+| agent                  | allowed            | **denied** (`-32000`)  |
+| autonomous             | **denied**         | **denied**             |
 
 Rules select on claims through `when`:
 

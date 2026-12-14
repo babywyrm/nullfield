@@ -74,13 +74,13 @@ metadata:
 
 ### Mapping of existing examples
 
-| File | `nullfield.io/lane` | `nullfield.io/transport` |
-|------|---------------------|--------------------------|
-| `examples/policy-minimal.yaml` | `anonymous` | `A` |
-| `examples/policy.yaml` (demo-agents) | `delegated` | `A` |
-| `examples/policy-identity.yaml` | `human-direct` | `A` |
-| `examples/gateway/*.yaml` | per-file (see below) | per-file |
-| `examples/crd/*.yaml` | per-file | per-file |
+| File                                 | `nullfield.io/lane`  | `nullfield.io/transport` |
+| ------------------------------------ | -------------------- | ------------------------ |
+| `examples/policy-minimal.yaml`       | `anonymous`          | `A`                      |
+| `examples/policy.yaml` (demo-agents) | `delegated`          | `A`                      |
+| `examples/policy-identity.yaml`      | `human-direct`       | `A`                      |
+| `examples/gateway/*.yaml`            | per-file (see below) | per-file                 |
+| `examples/crd/*.yaml`                | per-file             | per-file                 |
 
 The per-file mapping under `gateway/` and `crd/` is a mechanical pass in
 the implementation plan; this spec commits to labelling *all* existing

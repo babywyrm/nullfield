@@ -87,11 +87,11 @@ is in the [implementation guide](docs/implementation-guide.md).
 
 ## Deployment shapes
 
-| Shape | What it is | Use when |
-|---|---|---|
-| **Sidecar** | One container per pod, in front of your MCP server | The default. Stateless enforcement per workload |
-| **Gateway** | One instance proxying several MCP servers, routed per upstream | You want central enforcement without N sidecars |
-| **Controller** | One per cluster, alongside sidecars | You need shared state: central holds, shared budgets, alerting |
+| Shape                | What it is                                                      | Use when                                                              |
+| -------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------- |
+| **Sidecar**          | One container per pod, in front of your MCP server              | The default. Stateless enforcement per workload                       |
+| **Gateway**          | One instance proxying several MCP servers, routed per upstream  | You want central enforcement without N sidecars                       |
+| **Controller**       | One per cluster, alongside sidecars                             | You need shared state: central holds, shared budgets, alerting        |
 | **Decision service** | One per namespace, called by an Istio waypoint over `ext_authz` | You cannot modify pods, or you want to identify callers from the mesh |
 
 The minimum deployment is a sidecar and a policy file. Everything else is

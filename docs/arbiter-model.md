@@ -29,13 +29,13 @@ BUDGET check (within quota?)
 
 HTTP methods define what you can do with a resource. nullfield actions define what the arbiter can do with a tool call:
 
-| HTTP | nullfield | Meaning |
-|------|-----------|---------|
-| GET | ALLOW | Read, forward as-is |
-| DELETE | DENY | Reject, never reaches upstream |
-| — | HOLD | No HTTP equivalent — async approval gate |
-| PATCH | SCOPE | Modify in transit |
-| — | BUDGET | No HTTP equivalent — resource accounting |
+| HTTP   | nullfield | Meaning                                  |
+| ------ | --------- | ---------------------------------------- |
+| GET    | ALLOW     | Read, forward as-is                      |
+| DELETE | DENY      | Reject, never reaches upstream           |
+| —      | HOLD      | No HTTP equivalent — async approval gate |
+| PATCH  | SCOPE     | Modify in transit                        |
+| —      | BUDGET    | No HTTP equivalent — resource accounting |
 
 ---
 
@@ -95,16 +95,16 @@ Request arrives (:9090)
 
 Standard JSON-RPC 2.0 application-defined error codes:
 
-| Code | Constant | Meaning |
-|------|----------|---------|
-| -32000 | ErrCodePolicyDenied | Policy DENY rule matched, or HOLD was denied/rejected |
-| -32001 | ErrCodeIdentityFailed | Identity verification or integrity check failed |
-| -32002 | ErrCodeCircuitOpen | Circuit breaker tripped (session limits) |
-| -32003 | ErrCodeToolUnknown | Tool not in registry |
-| -32004 | ErrCodeRateLimited | Budget exhausted or velocity limit exceeded |
-| -32005 | ErrCodeHoldTimeout | HOLD timed out without approval |
-| -32006 | ErrCodeScopeViolation | SCOPE could not safely modify the request |
-| -32007 | ErrCodeInspectionViolation | Response inspection finding triggered DENY |
+| Code   | Constant                   | Meaning                                               |
+| ------ | -------------------------- | ----------------------------------------------------- |
+| -32000 | ErrCodePolicyDenied        | Policy DENY rule matched, or HOLD was denied/rejected |
+| -32001 | ErrCodeIdentityFailed      | Identity verification or integrity check failed       |
+| -32002 | ErrCodeCircuitOpen         | Circuit breaker tripped (session limits)              |
+| -32003 | ErrCodeToolUnknown         | Tool not in registry                                  |
+| -32004 | ErrCodeRateLimited         | Budget exhausted or velocity limit exceeded           |
+| -32005 | ErrCodeHoldTimeout         | HOLD timed out without approval                       |
+| -32006 | ErrCodeScopeViolation      | SCOPE could not safely modify the request             |
+| -32007 | ErrCodeInspectionViolation | Response inspection finding triggered DENY            |
 
 ---
 
@@ -191,29 +191,29 @@ Budget is not a standalone action — it attaches to ALLOW rules as a constraint
 
 Every feature on the roadmap slots into one of the five actions:
 
-| Feature | Action | How |
-|---------|--------|-----|
-| Tool-chain sequence detection | DENY or HOLD | Suspicious sequence triggers deny or approval gate |
-| Claims drift detection | DENY | Scope changed mid-session → reject |
-| Credential injection from Vault | SCOPE | Inject fetched secret into request params |
-| Response PII detection | SCOPE | Redact PII patterns in tool response |
-| Token/cost tracking | BUDGET | Count tokens from LLM responses |
-| Delegation chain limits | HOLD | Agent-to-agent calls require approval beyond depth N |
-| Time-of-day rules | DENY | Tool blocked outside allowed hours |
-| Rug-pull detection | DENY | Tool definition changed since init → reject |
-| Human-in-the-loop | HOLD | Dangerous operations parked for approval |
+| Feature                         | Action       | How                                                  |
+| ------------------------------- | ------------ | ---------------------------------------------------- |
+| Tool-chain sequence detection   | DENY or HOLD | Suspicious sequence triggers deny or approval gate   |
+| Claims drift detection          | DENY         | Scope changed mid-session → reject                   |
+| Credential injection from Vault | SCOPE        | Inject fetched secret into request params            |
+| Response PII detection          | SCOPE        | Redact PII patterns in tool response                 |
+| Token/cost tracking             | BUDGET       | Count tokens from LLM responses                      |
+| Delegation chain limits         | HOLD         | Agent-to-agent calls require approval beyond depth N |
+| Time-of-day rules               | DENY         | Tool blocked outside allowed hours                   |
+| Rug-pull detection              | DENY         | Tool definition changed since init → reject          |
+| Human-in-the-loop               | HOLD         | Dangerous operations parked for approval             |
 
 ---
 
 ## Implementation Order
 
-| Phase | Action | Status |
-|-------|--------|--------|
-| v0.1 | ALLOW | Implemented |
-| v0.1 | DENY | Implemented |
-| v0.3 | BUDGET | Implemented — per-identity/session call + token limits |
-| v0.3 | HOLD | Implemented — admin API, webhook notify, timeout |
-| v0.4 | SCOPE | Implemented — request/response modification, redaction |
+| Phase | Action | Status                                                 |
+| ----- | ------ | ------------------------------------------------------ |
+| v0.1  | ALLOW  | Implemented                                            |
+| v0.1  | DENY   | Implemented                                            |
+| v0.3  | BUDGET | Implemented — per-identity/session call + token limits |
+| v0.3  | HOLD   | Implemented — admin API, webhook notify, timeout       |
+| v0.4  | SCOPE  | Implemented — request/response modification, redaction |
 
 BUDGET first because it's the simplest, most immediately useful, and structurally familiar. HOLD second because it's the flagship arbiter feature. SCOPE last because modifying request/response bodies changes the trust model.
 

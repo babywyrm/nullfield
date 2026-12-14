@@ -36,12 +36,12 @@ between inference and execution, or replay a previously authorized tool call.
 
 Supported LLM response shapes (`pkg/inference/response.go`):
 
-| Wire Family | Non-Streaming JSON | Streaming SSE (`text/event-stream`) |
-|---|---|---|
+| Wire Family                                                               | Non-Streaming JSON                                              | Streaming SSE (`text/event-stream`)                                                                  |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | OpenAI / vLLM / LiteLLM / Ollama `/v1/chat/completions` & `/v1/responses` | `choices[].message.tool_calls` and `output[type=function_call]` | `choices[].delta.tool_calls` and `response.output_item.*` / `response.function_call_arguments.delta` |
-| Anthropic `/v1/messages` | `content[type=tool_use]` | `content_block_start` + `input_json_delta` + `message_stop` |
-| Native Ollama `/api/chat` | `message.tool_calls` | NDJSON / SSE `message.tool_calls` |
-| AWS Bedrock Converse | `output.message.content[].toolUse` | Buffered JSON |
+| Anthropic `/v1/messages`                                                  | `content[type=tool_use]`                                        | `content_block_start` + `input_json_delta` + `message_stop`                                          |
+| Native Ollama `/api/chat`                                                 | `message.tool_calls`                                            | NDJSON / SSE `message.tool_calls`                                                                    |
+| AWS Bedrock Converse                                                      | `output.message.content[].toolUse`                              | Buffered JSON                                                                                        |
 
 ### Delivery Modes
 
@@ -51,6 +51,7 @@ Supported LLM response shapes (`pkg/inference/response.go`):
 - **Streaming SSE (`stream: true`):** Intermediate SSE chunks flush immediately
   with zero token buffering delay. Once `[DONE]` or `message_stop` arrives,
   `nullfield` splices a terminal SSE event immediately before `data: [DONE]`:
+
   ```text
   event: nullfield.intent
   data: {"txn_intent":"<compact-jws>"}
@@ -93,25 +94,25 @@ spec:
 CEL expressions receive `request.intent` whenever a verified `Txn-Intent` is
 present:
 
-| Field | Type | Description |
-|---|---|---|
-| `request.intent.jti` | `string` | Unique `Txn-Intent` token ID |
-| `request.intent.issuer` | `string` | Verified `iss` claim |
-| `request.intent.model` | `string` | Model identifier recorded in the LLM response |
-| `request.intent.run_id` | `string` | Bound `txn` run identifier |
-| `request.intent.workload` | `string` | Bound `req_wl` caller principal |
+| Field                     | Type     | Description                                   |
+| ------------------------- | -------- | --------------------------------------------- |
+| `request.intent.jti`      | `string` | Unique `Txn-Intent` token ID                  |
+| `request.intent.issuer`   | `string` | Verified `iss` claim                          |
+| `request.intent.model`    | `string` | Model identifier recorded in the LLM response |
+| `request.intent.run_id`   | `string` | Bound `txn` run identifier                    |
+| `request.intent.workload` | `string` | Bound `req_wl` caller principal               |
 
 ---
 
 ## Gate and Refusal Reasons (`gate: "intent"`)
 
-| `reason_class` | Condition |
-|---|---|
-| `intent_missing` | `Txn-Intent` header absent when `intentToken.optional: false` or matching rule sets `requireIntent: true` |
-| `intent_invalid` | Malformed JWS, wrong `typ` (`!= txnintent+jwt`), unknown `kid`, bad `iss`/`aud`, expired `exp`, or `exp - iat > maxLifetime` |
-| `intent_unbound` | `req_wl` does not match caller principal (or listed `runToken.delegates`) or `txn` does not match active `run_id` |
+| `reason_class`    | Condition                                                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `intent_missing`  | `Txn-Intent` header absent when `intentToken.optional: false` or matching rule sets `requireIntent: true`                       |
+| `intent_invalid`  | Malformed JWS, wrong `typ` (`!= txnintent+jwt`), unknown `kid`, bad `iss`/`aud`, expired `exp`, or `exp - iat > maxLifetime`    |
+| `intent_unbound`  | `req_wl` does not match caller principal (or listed `runToken.delegates`) or `txn` does not match active `run_id`               |
 | `intent_mismatch` | Tool name or RFC 8785 JCS SHA-256 of `arguments` does not match any proposed slot in `intents` (does **not** spend valid slots) |
-| `intent_replayed` | All matching `(jti, slot)` entries for `(tool, args_sha256)` have already been consumed |
+| `intent_replayed` | All matching `(jti, slot)` entries for `(tool, args_sha256)` have already been consumed                                         |
 
 ---
 

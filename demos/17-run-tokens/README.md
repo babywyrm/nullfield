@@ -54,15 +54,15 @@ rules:
 
 ## What it asserts
 
-| # | Call | Result | Recorded |
-|---|---|---|---|
-| 1 | no token | 403 | `gate: run_token`, `run_token_missing`, the caller's SPIFFE ID |
-| 2 | token for this pod, repo in `tctx` | 200 | `run_id: run-a`, `identity: team-sre`, `assurance: MEDIUM` |
-| 3 | same token, repo not in `tctx` | 403 | `run_id: run-a`, `policy_denied` |
-| 4 | token minted for another service account | 403 | `run_token_unbound` |
-| 5 | same claims, `typ: at+jwt` | 403 | `run_token_invalid` |
-| 6 | token for this pod | 200 | the echo server logs `txn_token: false` |
-| 7 | `forwardTo` + `delegates` enabled, token minted for `someone-else` | 200 | `run_id: run-d`, `workload_principal` (presenter), `run_workload` (`req_wl`), and the echo server logs `txn_token: true` |
+| #   | Call                                                               | Result | Recorded                                                                                                                 |
+| --- | ------------------------------------------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------ |
+| 1   | no token                                                           | 403    | `gate: run_token`, `run_token_missing`, the caller's SPIFFE ID                                                           |
+| 2   | token for this pod, repo in `tctx`                                 | 200    | `run_id: run-a`, `identity: team-sre`, `assurance: MEDIUM`                                                               |
+| 3   | same token, repo not in `tctx`                                     | 403    | `run_id: run-a`, `policy_denied`                                                                                         |
+| 4   | token minted for another service account                           | 403    | `run_token_unbound`                                                                                                      |
+| 5   | same claims, `typ: at+jwt`                                         | 403    | `run_token_invalid`                                                                                                      |
+| 6   | token for this pod                                                 | 200    | the echo server logs `txn_token: false`                                                                                  |
+| 7   | `forwardTo` + `delegates` enabled, token minted for `someone-else` | 200    | `run_id: run-d`, `workload_principal` (presenter), `run_workload` (`req_wl`), and the echo server logs `txn_token: true` |
 
 Row 3 is the narrowing: policy allows `echo`, the token allows only
 `acme/widgets`, and the call needs both. Row 4 is the binding: the token is

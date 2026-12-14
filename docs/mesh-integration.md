@@ -15,13 +15,13 @@ What differs is **where nullfield sits**, and there are two answers:
 
 The second shape is not merely a deployment preference. It changes what nullfield can know and what it can promise:
 
-| | Proxy | Decision service |
-|---|---|---|
-| Caller identity | a token the caller presents | the mesh's mTLS peer identity, which the caller cannot choose |
-| Coverage | whatever is routed through the sidecar | every request the waypoint sees, including non-MCP traffic |
-| Can it read responses? | yes | no — `ext_authz` sees the request only |
-| Failure mode | in the blast radius; if it dies, traffic stops | out of it; Envoy's `failOpen` decides |
-| Can it run read-only? | not meaningfully | yes — observe mode records what enforcement would have done |
+|                        | Proxy                                          | Decision service                                              |
+| ---------------------- | ---------------------------------------------- | ------------------------------------------------------------- |
+| Caller identity        | a token the caller presents                    | the mesh's mTLS peer identity, which the caller cannot choose |
+| Coverage               | whatever is routed through the sidecar         | every request the waypoint sees, including non-MCP traffic    |
+| Can it read responses? | yes                                            | no — `ext_authz` sees the request only                        |
+| Failure mode           | in the blast radius; if it dies, traffic stops | out of it; Envoy's `failOpen` decides                         |
+| Can it run read-only?  | not meaningfully                               | yes — observe mode records what enforcement would have done   |
 
 Neither supersedes the other. A proxy can rewrite arguments and inspect responses, which `ext_authz` structurally cannot. A decision service gets attested identity and total coverage of a namespace, which a sidecar structurally cannot.
 
@@ -31,13 +31,13 @@ This guide covers deploying nullfield in clusters running Istio (sidecar or ambi
 
 ## Deployment Profiles
 
-| Profile | Sidecars per pod | mTLS provider | MCP enforcement | Deploy command |
-|---------|-----------------|---------------|-----------------|----------------|
-| Bare | 1 (nullfield) | None | nullfield | `kubectl apply -f deploy/manifests/` |
-| Istio | 2 (Envoy + nullfield) | Istio | nullfield | `kubectl apply -k meshes/istio/` |
-| Linkerd | 2 (linkerd-proxy + nullfield) | Linkerd | nullfield | `kubectl apply -k meshes/linkerd/` |
-| Cilium | 1 (nullfield) | Cilium eBPF | nullfield | `kubectl apply -k meshes/cilium/` |
-| Istio ambient (`ext_authz`) | 0 | Istio (ztunnel) | nullfield, via the waypoint | `deploy/manifests/extauthz.yaml` + provider registration |
+| Profile                     | Sidecars per pod              | mTLS provider   | MCP enforcement             | Deploy command                                           |
+| --------------------------- | ----------------------------- | --------------- | --------------------------- | -------------------------------------------------------- |
+| Bare                        | 1 (nullfield)                 | None            | nullfield                   | `kubectl apply -f deploy/manifests/`                     |
+| Istio                       | 2 (Envoy + nullfield)         | Istio           | nullfield                   | `kubectl apply -k meshes/istio/`                         |
+| Linkerd                     | 2 (linkerd-proxy + nullfield) | Linkerd         | nullfield                   | `kubectl apply -k meshes/linkerd/`                       |
+| Cilium                      | 1 (nullfield)                 | Cilium eBPF     | nullfield                   | `kubectl apply -k meshes/cilium/`                        |
+| Istio ambient (`ext_authz`) | 0                             | Istio (ztunnel) | nullfield, via the waypoint | `deploy/manifests/extauthz.yaml` + provider registration |
 
 The last row is the decision-service shape: no sidecar is added to any application pod, and nullfield runs once per namespace as an ordinary service.
 
@@ -134,17 +134,17 @@ spec:
 
 ### What each layer handles
 
-| Concern | Istio (Envoy) | nullfield |
-|---------|--------------|-----------|
-| mTLS | Yes | No |
-| Network access control | AuthorizationPolicy | No |
-| MCP tool enforcement | No | Yes |
-| Tool registry allowlist | No | Yes |
-| Per-tool rate limiting | No | Yes |
-| Circuit breaker (agent loops) | No | Yes |
-| Structured MCP audit trail | No | Yes |
-| Traffic metrics (RPS, latency) | Yes | No |
-| Retries, timeouts | Yes | No |
+| Concern                        | Istio (Envoy)       | nullfield |
+| ------------------------------ | ------------------- | --------- |
+| mTLS                           | Yes                 | No        |
+| Network access control         | AuthorizationPolicy | No        |
+| MCP tool enforcement           | No                  | Yes       |
+| Tool registry allowlist        | No                  | Yes       |
+| Per-tool rate limiting         | No                  | Yes       |
+| Circuit breaker (agent loops)  | No                  | Yes       |
+| Structured MCP audit trail     | No                  | Yes       |
+| Traffic metrics (RPS, latency) | Yes                 | No        |
+| Retries, timeouts              | Yes                 | No        |
 
 ### Gotchas
 
@@ -220,16 +220,16 @@ spec:
 
 ### What each layer handles
 
-| Concern | Linkerd | nullfield |
-|---------|---------|-----------|
-| mTLS | Yes | No |
-| Service-to-service authz | ServerAuthorization | No |
-| MCP tool enforcement | No | Yes |
-| Tool registry allowlist | No | Yes |
-| Per-tool rate limiting | No | Yes |
-| Circuit breaker (agent loops) | No | Yes |
-| Structured MCP audit trail | No | Yes |
-| Golden metrics (RPS, latency, success) | Yes | No |
+| Concern                                | Linkerd             | nullfield |
+| -------------------------------------- | ------------------- | --------- |
+| mTLS                                   | Yes                 | No        |
+| Service-to-service authz               | ServerAuthorization | No        |
+| MCP tool enforcement                   | No                  | Yes       |
+| Tool registry allowlist                | No                  | Yes       |
+| Per-tool rate limiting                 | No                  | Yes       |
+| Circuit breaker (agent loops)          | No                  | Yes       |
+| Structured MCP audit trail             | No                  | Yes       |
+| Golden metrics (RPS, latency, success) | Yes                 | No        |
 
 ### Gotchas
 
@@ -298,17 +298,17 @@ spec:
 
 ### What each layer handles
 
-| Concern | Cilium | nullfield |
-|---------|--------|-----------|
-| mTLS (WireGuard or SPIFFE) | Yes | No |
-| L3/L4 network policy | CiliumNetworkPolicy | No |
-| L7 HTTP path filtering | CiliumNetworkPolicy | No |
-| MCP tool enforcement | No | Yes |
-| Tool registry allowlist | No | Yes |
-| Per-tool rate limiting | No | Yes |
-| Circuit breaker (agent loops) | No | Yes |
-| Structured MCP audit trail | No | Yes |
-| Hubble observability | Yes | No |
+| Concern                       | Cilium              | nullfield |
+| ----------------------------- | ------------------- | --------- |
+| mTLS (WireGuard or SPIFFE)    | Yes                 | No        |
+| L3/L4 network policy          | CiliumNetworkPolicy | No        |
+| L7 HTTP path filtering        | CiliumNetworkPolicy | No        |
+| MCP tool enforcement          | No                  | Yes       |
+| Tool registry allowlist       | No                  | Yes       |
+| Per-tool rate limiting        | No                  | Yes       |
+| Circuit breaker (agent loops) | No                  | Yes       |
+| Structured MCP audit trail    | No                  | Yes       |
+| Hubble observability          | Yes                 | No        |
 
 ### Gotchas
 
@@ -332,11 +332,11 @@ The camazotz repo ships a reference deployment that runs nullfield as a sidecar 
 
 The manifest [`kube/brain-gateway-policed.yaml`](https://github.com/babywyrm/camazotz/blob/main/kube/brain-gateway-policed.yaml) layers a second `Service` over the existing `brain-gateway` pods:
 
-| Endpoint | NodePort | Pod port | What it hits | Policy enforcement |
-|----------|----------|----------|--------------|--------------------|
-| `:30080` (default `brain-gateway`) | 30080 | 8080 (`brain-gateway` container) | upstream directly | **bypass** — no nullfield in the path |
-| `:30090` (`brain-gateway-policed`) | 30090 | 9090 (nullfield sidecar) | nullfield → `brain-gateway` `:8080` | **enforced** — full policy + identity + audit |
-| `:31591` (`brain-gateway-policed`) | 31591 | 9091 (nullfield admin) | nullfield admin API | n/a — `/healthz`, `/readyz`, `/metrics`, `/admin/holds` |
+| Endpoint                           | NodePort | Pod port                         | What it hits                        | Policy enforcement                                      |
+| ---------------------------------- | -------- | -------------------------------- | ----------------------------------- | ------------------------------------------------------- |
+| `:30080` (default `brain-gateway`) | 30080    | 8080 (`brain-gateway` container) | upstream directly                   | **bypass** — no nullfield in the path                   |
+| `:30090` (`brain-gateway-policed`) | 30090    | 9090 (nullfield sidecar)         | nullfield → `brain-gateway` `:8080` | **enforced** — full policy + identity + audit           |
+| `:31591` (`brain-gateway-policed`) | 31591    | 9091 (nullfield admin)           | nullfield admin API                 | n/a — `/healthz`, `/readyz`, `/metrics`, `/admin/holds` |
 
 ```text
 Client ──┬──► :30080 ──► brain-gateway :8080                    (bypass; no policy)
@@ -385,14 +385,14 @@ This profile is independent of the mesh choice above. You can layer Istio, Linke
 
 ## Choosing a Profile
 
-| If your cluster runs... | Use profile... | Sidecars | Notes |
-|------------------------|---------------|----------|-------|
-| No mesh | Bare | 1 | Simplest. MCP enforcement only. |
-| Istio (sidecar) | Istio | 2 | Full mesh + MCP enforcement. Most common in enterprise. |
-| Istio (ambient) | `ext_authz` | 0 | Attested identity, whole-namespace coverage, requests only. |
-| Linkerd | Linkerd | 2 | Lighter mesh + MCP enforcement. |
-| Cilium | Cilium | 1 | eBPF mesh + MCP enforcement. No extra sidecar. |
-| Multiple meshes | Pick the one your namespace uses | Varies | nullfield is mesh-agnostic. |
+| If your cluster runs... | Use profile...                   | Sidecars | Notes                                                       |
+| ----------------------- | -------------------------------- | -------- | ----------------------------------------------------------- |
+| No mesh                 | Bare                             | 1        | Simplest. MCP enforcement only.                             |
+| Istio (sidecar)         | Istio                            | 2        | Full mesh + MCP enforcement. Most common in enterprise.     |
+| Istio (ambient)         | `ext_authz`                      | 0        | Attested identity, whole-namespace coverage, requests only. |
+| Linkerd                 | Linkerd                          | 2        | Lighter mesh + MCP enforcement.                             |
+| Cilium                  | Cilium                           | 1        | eBPF mesh + MCP enforcement. No extra sidecar.              |
+| Multiple meshes         | Pick the one your namespace uses | Varies   | nullfield is mesh-agnostic.                                 |
 
 Where Istio ambient is available, prefer the `ext_authz` profile for anything you want *observed*, and the proxy profile for anything you need *modified*. They are not mutually exclusive: the decision service can cover a whole namespace while a proxy sidecar sits in front of the one workload whose responses need redacting.
 
@@ -480,14 +480,14 @@ A destination that does not reverse-resolve to a Service is left unverified: a S
 
 ### What each layer handles
 
-| Concern | Handled by |
-|---------|-----------|
-| mTLS between workloads | ztunnel |
-| Workload identity (SPIFFE) | Istio, read by nullfield via the waypoint |
-| L7 routing | waypoint |
-| MCP tool policy | nullfield |
-| Audit trail with provenance | nullfield |
-| Response inspection | **nobody** — `ext_authz` cannot see responses |
+| Concern                     | Handled by                                    |
+| --------------------------- | --------------------------------------------- |
+| mTLS between workloads      | ztunnel                                       |
+| Workload identity (SPIFFE)  | Istio, read by nullfield via the waypoint     |
+| L7 routing                  | waypoint                                      |
+| MCP tool policy             | nullfield                                     |
+| Audit trail with provenance | nullfield                                     |
+| Response inspection         | **nobody** — `ext_authz` cannot see responses |
 
 That last row is the real trade. If you need response redaction or argument rewriting, run the proxy profile, either instead of this one or alongside it.
 

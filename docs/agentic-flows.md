@@ -9,15 +9,17 @@ flowchart LR
   AgenticFlow["AgenticFlow YAML"] --> Compiler["nullfield compiler"]
   Compiler --> RuntimePolicy["NullfieldPolicy"]
   Compiler --> Registry["ToolRegistry"]
-  Compiler --> Credentials["Credential scoped SCOPE"]
+  Compiler --> Credentials["Credential-scoped SCOPE"]
   Compiler --> Network["NetworkPolicy"]
   Compiler --> Mesh["Mesh authz"]
   Compiler --> Host["TracingPolicyNamespaced"]
   Compiler --> Audit["Audit context"]
-  RuntimePolicy --> Sidecar["nullfield sidecar"]
-  Registry --> Sidecar
-  Credentials --> Sidecar
-  Sidecar --> MCPServer["MCP server"]
+  RuntimePolicy --> Arbiter["nullfield sidecar / ext_authz"]
+  Registry --> Arbiter
+  Credentials --> Arbiter
+  Arbiter --> MCPServer["MCP / API / LLM target"]
+  Host --> Tetragon["Cilium Tetragon + nullfield-tetragon"]
+  RuntimePolicy --> Tetragon
 ```
 
 The practical effect: model behavior can remain non-deterministic, but executable authority is constrained to declared paths.
@@ -139,15 +141,15 @@ Credential declarations are resolved by name. If a tool references an undeclared
 
 Each generated artifact answers a different question:
 
-| Artifact | Question |
-|---|---|
-| `ToolRegistry` | Is this tool part of the declared workload? |
-| `NullfieldPolicy` | Is this exact tool action allowed, denied, held, scoped, or budgeted? |
-| Credential-scoped `SCOPE` | May this credential attach to this exact tool action? |
-| `NetworkPolicy` | Can this workload reach that destination at all? |
-| Mesh authorization | Which workload identity can call this service or port? |
+| Artifact                  | Question                                                                                                                                                 |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ToolRegistry`            | Is this tool part of the declared workload?                                                                                                              |
+| `NullfieldPolicy`         | Is this exact tool action allowed, denied, held, scoped, or budgeted?                                                                                    |
+| Credential-scoped `SCOPE` | May this credential attach to this exact tool action?                                                                                                    |
+| `NetworkPolicy`           | Can this workload reach that destination at all?                                                                                                         |
+| Mesh authorization        | Which workload identity can call this service or port?                                                                                                   |
 | `TracingPolicyNamespaced` | Which binaries (`security_bprm_check`), file prefixes (`security_file_open`), or raw sockets (`tcp_connect`) may execute inside the pod's PID namespace? |
-| Audit context | Which declared flow and rule caused this decision? |
+| Audit context             | Which declared flow and rule caused this decision?                                                                                                       |
 
 These controls are layered because they narrow different dimensions of authority. None of them replaces the others.
 
@@ -204,13 +206,16 @@ kubectl apply -f examples/crd/agentic-flow-example.yaml
 ```
 
 ```mermaid
-flowchart LR
+flowchart TB
   Apply["kubectl apply AgenticFlow"] --> API["Kubernetes API"]
-  API --> Watcher["nullfield controller watcher"]
-  Watcher --> Compile["Compile flow"]
-  Compile --> ConfigMap["ConfigMap nullfield-flow-name"]
-  ConfigMap --> Mount["sidecar mounts policy and tools"]
-  Mount --> Enforce["runtime MCP enforcement"]
+  API --> Watcher["nullfield-controller CRD watcher"]
+  Watcher --> Compile["Compile AgenticFlow"]
+  Compile --> ConfigMap["ConfigMap nullfield-flow-{name}<br/>(policy.yaml + tools.yaml)"]
+  Compile --> TP["TracingPolicyNamespaced {name}-host<br/>(when generatedControls.apply includes it)"]
+  ConfigMap --> Mount["nullfield sidecar / ext_authz / tetragon"]
+  TP --> Kernel["Cilium Tetragon kernel eBPF enforcement"]
+  Mount --> Enforce["Runtime L7 + Posture enforcement"]
+  Kernel --> Enforce
 ```
 
 ## Portable Demos

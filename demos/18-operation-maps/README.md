@@ -58,15 +58,15 @@ Everything else falls to default deny.
 
 ## What it proves
 
-| # | Call | Result |
-|---|---|---|
-| 1 | `GET /repos/acme/widgets` | 200, `action: repos.get` |
-| 2 | `POST /repos/acme/widgets/issues` | 200, `action: issues.create` |
-| 3 | `DELETE /repos/acme/widgets` | 403, `policy_denied` |
-| 4 | `GET /repos/evil/widgets` | 403, `default_deny`: the owner parameter narrows |
-| 5 | `DELETE /repos/acme/widgets/` | 403, `gate: operation`, `operation_ambiguous` |
-| 6 | `GET /healthz` | 403, no `action`, `default_deny` |
-| 7 | `GET /repos/acme/widgets` to `run-controller` with `Host: mcp-echo` | 403, `gate: target`, `target_mismatch` |
+| #   | Call                                                                | Result                                           |
+| --- | ------------------------------------------------------------------- | ------------------------------------------------ |
+| 1   | `GET /repos/acme/widgets`                                           | 200, `action: repos.get`                         |
+| 2   | `POST /repos/acme/widgets/issues`                                   | 200, `action: issues.create`                     |
+| 3   | `DELETE /repos/acme/widgets`                                        | 403, `policy_denied`                             |
+| 4   | `GET /repos/evil/widgets`                                           | 403, `default_deny`: the owner parameter narrows |
+| 5   | `DELETE /repos/acme/widgets/`                                       | 403, `gate: operation`, `operation_ambiguous`    |
+| 6   | `GET /healthz`                                                      | 403, no `action`, `default_deny`                 |
+| 7   | `GET /repos/acme/widgets` to `run-controller` with `Host: mcp-echo` | 403, `gate: target`, `target_mismatch`           |
 
 Check 5 is the point of refusing ambiguous paths. Without it, the trailing
 slash leaves the call unnamed: the DENY on `repos.delete` would not fire,

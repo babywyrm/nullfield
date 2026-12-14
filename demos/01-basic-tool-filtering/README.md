@@ -12,9 +12,9 @@ Tier 1, no dependencies beyond Docker Compose, gated in CI.
 ## The gates, in order
 
 ```text
-  tools/call
-      │
-      ▼
+     tools/call
+         │
+         ▼
   ┌─────────────┐   not described in the registry     ──► -32003
   │  registry   │
   └──────┬──────┘
@@ -36,11 +36,11 @@ reached. Registering a tool and granting a tool are two separate acts, and the
 demo proves it by calling something that is both absent from the registry and
 explicitly denied in policy. It comes back `-32003`, not `-32000`.
 
-| Code | Gate | Means |
-|---|---|---|
-| `-32003` | registry | nothing describes this tool |
-| `-32002` | circuit | this session has made too many calls |
-| `-32000` | policy | the tool is known and not granted |
+| Code     | Gate     | Means                                |
+| -------- | -------- | ------------------------------------ |
+| `-32003` | registry | nothing describes this tool          |
+| `-32002` | circuit  | this session has made too many calls |
+| `-32000` | policy   | the tool is known and not granted    |
 
 ## Registry and policy do different jobs
 

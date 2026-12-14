@@ -26,11 +26,11 @@ fresh per run in a temp dir and bind-mounted into the proxy and the receiver.
 
 ## What it proves
 
-| # | Check | Result |
-|---|---|---|
-| 1 | Session 1, calls 1 and 2 | allowed |
-| 2 | Session 1, calls 3 to 5 | `-32002` at the circuit gate |
-| 3 | Session 2 | allowed |
-| 4 | Audit log for session 1 | one `circuit.tripped`, two `tool.denied` with `gate: circuit` |
-| 5 | Webhook | one post for session 1, signature verified |
-| 6 | Unsigned post to the receiver | 401 |
+| #   | Check                         | Result                                                        |
+| --- | ----------------------------- | ------------------------------------------------------------- |
+| 1   | Session 1, calls 1 and 2      | allowed                                                       |
+| 2   | Session 1, calls 3 to 5       | `-32002` at the circuit gate                                  |
+| 3   | Session 2                     | allowed                                                       |
+| 4   | Audit log for session 1       | one `circuit.tripped`, two `tool.denied` with `gate: circuit` |
+| 5   | Webhook                       | one post for session 1, signature verified                    |
+| 6   | Unsigned post to the receiver | 401                                                           |

@@ -8,12 +8,12 @@ How to configure identity providers, write when-conditions, and enable integrity
 
 nullfield's identity features are entirely opt-in. There are four levels of configuration, each building on the previous:
 
-| Level | What you configure | What it does |
-|-------|-------------------|--------------|
-| 0 | Nothing (default) | No identity validation. NoopVerifier in dev mode. Works like v0.1. |
-| 1 | `when:` blocks on rules | Different rules for different identity types. No JWT validation. |
-| 2 | `identity.enabled: true` + providers | JWT signature validation against JWKS endpoints. |
-| 3 | `integrity.enabled: true` | Session binding + token replay detection on top of JWT. |
+| Level | What you configure                   | What it does                                                       |
+| ----- | ------------------------------------ | ------------------------------------------------------------------ |
+| 0     | Nothing (default)                    | No identity validation. NoopVerifier in dev mode. Works like v0.1. |
+| 1     | `when:` blocks on rules              | Different rules for different identity types. No JWT validation.   |
+| 2     | `identity.enabled: true` + providers | JWT signature validation against JWKS endpoints.                   |
+| 3     | `integrity.enabled: true`            | Session binding + token replay detection on top of JWT.            |
 
 Each level is independent. You can use Level 1 without Level 2 (identity type from a trusted header instead of JWT), or Level 2 without Level 3 (JWT without replay detection).
 
@@ -29,12 +29,12 @@ The gap between those two questions is where a confused deputy lives. A legitima
 
 Attestation closes that gap by establishing the *workload* from transport evidence rather than from a claim:
 
-| | Identity (levels 0–3) | Attestation |
-|---|---|---|
-| Answers | whose authority is being exercised | what is running |
-| Derived from | a token the workload presents | the mesh's mTLS peer identity |
-| Can the workload choose it? | yes, if it holds the token | no |
-| Available in | every mode | `ext_authz` mode |
+|                             | Identity (levels 0–3)              | Attestation                   |
+| --------------------------- | ---------------------------------- | ----------------------------- |
+| Answers                     | whose authority is being exercised | what is running               |
+| Derived from                | a token the workload presents      | the mesh's mTLS peer identity |
+| Can the workload choose it? | yes, if it holds the token         | no                            |
+| Available in                | every mode                         | `ext_authz` mode              |
 
 They are deliberately separate types in the code, and collapsing them would defeat the point: a workload that has stolen a token still cannot forge the identity its own certificate carries.
 
@@ -42,11 +42,11 @@ They are deliberately separate types in the code, and collapsing them would defe
 
 An attester is a named mechanism for establishing workload identity. The name is recorded on every decision, because "we know who this workload is" means materially different things depending on which one answered.
 
-| Attester | Source | Binding |
-|----------|--------|---------|
-| `mesh-spiffe` | Envoy's `source.principal`, from the peer certificate's URI SAN | mTLS. The workload cannot forge it. |
-| `mesh-header` | A principal a waypoint republished into a request header | The mesh stripping any client-supplied value of that name first |
-| `none` | No workload identity could be established | — |
+| Attester      | Source                                                          | Binding                                                         |
+| ------------- | --------------------------------------------------------------- | --------------------------------------------------------------- |
+| `mesh-spiffe` | Envoy's `source.principal`, from the peer certificate's URI SAN | mTLS. The workload cannot forge it.                             |
+| `mesh-header` | A principal a waypoint republished into a request header        | The mesh stripping any client-supplied value of that name first |
+| `none`        | No workload identity could be established                       | —                                                               |
 
 `mesh-header` exists because an ambient waypoint terminates HBONE upstream of the listener running `ext_authz`, so no peer certificate is readable there and `source.principal` arrives empty however healthy the mesh is. An EnvoyFilter copies the identity out of Envoy filter state into a header the check does receive.
 
@@ -58,11 +58,11 @@ Where a certificate and a header are both present, the certificate wins.
 
 `assurance` on a decision reports how strongly the caller is bound to the authority it is exercising:
 
-| Level | Meaning |
-|---|---|
-| `MEDIUM` | Attested workload holding a [run token](#run-tokens-ext_authz) issued to it |
-| `ATTESTED` | Attested workload, no run token |
-| `NONE` | No workload identity established |
+| Level      | Meaning                                                                     |
+| ---------- | --------------------------------------------------------------------------- |
+| `MEDIUM`   | Attested workload holding a [run token](#run-tokens-ext_authz) issued to it |
+| `ATTESTED` | Attested workload, no run token                                             |
+| `NONE`     | No workload identity established                                            |
 
 `STRONG` is not emitted: it also requires a workload dedicated to one session, which nullfield cannot verify. Corroboration from two independent attesters (on EKS, IRSA or Pod Identity alongside the mesh) is the other planned input.
 
@@ -116,15 +116,15 @@ Sent in the `Txn-Token` header, as the bare JWT:
 }
 ```
 
-| Claim | Required | nullfield use |
-|---|---|---|
-| `typ` header `txntoken+jwt` | yes | an ordinary access token from the same issuer cannot stand in |
-| `aud` | yes | must equal `runToken.audience` |
-| `iat`, `exp` | yes | expiry is enforced; `maxLifetime` bounds `exp − iat` |
-| `txn` | yes | the run ID: `request.run.id`, per-session budgets, audit `run_id` |
-| `req_wl` | yes | must equal the attested principal of the caller |
-| `sub` | yes | `request.identity.subject`, audit `identity` |
-| `tctx` | no | `request.run.context` |
+| Claim                       | Required | nullfield use                                                     |
+| --------------------------- | -------- | ----------------------------------------------------------------- |
+| `typ` header `txntoken+jwt` | yes      | an ordinary access token from the same issuer cannot stand in     |
+| `aud`                       | yes      | must equal `runToken.audience`                                    |
+| `iat`, `exp`                | yes      | expiry is enforced; `maxLifetime` bounds `exp − iat`              |
+| `txn`                       | yes      | the run ID: `request.run.id`, per-session budgets, audit `run_id` |
+| `req_wl`                    | yes      | must equal the attested principal of the caller                   |
+| `sub`                       | yes      | `request.identity.subject`, audit `identity`                      |
+| `tctx`                      | no       | `request.run.context`                                             |
 
 `req_wl` is the binding. A token copied out of its pod fails from any other workload, and a call with no attested principal cannot present one at all. `sub` is who the run acts for, which in an on-behalf-of run is a person, not the pod.
 
@@ -185,11 +185,11 @@ runToken:
 
 ### Refusals
 
-| `reason_class` | Cause |
-|---|---|
-| `run_token_missing` | no `Txn-Token` header, and `optional` is not set |
+| `reason_class`      | Cause                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------- |
+| `run_token_missing` | no `Txn-Token` header, and `optional` is not set                                                  |
 | `run_token_unbound` | `req_wl` is not the attested caller (or a listed delegate for it), or there is no attested caller |
-| `run_token_invalid` | signature, `typ`, `aud`, expiry, lifetime, or a missing claim |
+| `run_token_invalid` | signature, `typ`, `aud`, expiry, lifetime, or a missing claim                                     |
 
 All are recorded with `gate: run_token`.
 
@@ -255,23 +255,23 @@ spec:
 
 ### Identity types
 
-| Type | Meaning | How it's determined |
-|------|---------|-------------------|
-| `human` | User-initiated request via MCP client | JWT contains `openid` scope or `identity_type: human` claim |
-| `agent` | Agent acting on behalf of a human | JWT contains `identity_type: agent` claim |
-| `autonomous` | Fully autonomous agent (no human in loop) | JWT contains `identity_type: autonomous` claim |
-| `unknown` | Can't determine from token | No matching claim found |
-| `any` | Matches all types | Wildcard |
+| Type         | Meaning                                   | How it's determined                                         |
+| ------------ | ----------------------------------------- | ----------------------------------------------------------- |
+| `human`      | User-initiated request via MCP client     | JWT contains `openid` scope or `identity_type: human` claim |
+| `agent`      | Agent acting on behalf of a human         | JWT contains `identity_type: agent` claim                   |
+| `autonomous` | Fully autonomous agent (no human in loop) | JWT contains `identity_type: autonomous` claim              |
+| `unknown`    | Can't determine from token                | No matching claim found                                     |
+| `any`        | Matches all types                         | Wildcard                                                    |
 
 ### When-condition fields
 
 All specified fields must match (AND logic). Absent fields match anything.
 
-| Field | Type | Example | Matches when |
-|-------|------|---------|-------------|
-| `identity` | string | `human` | Identity type matches |
-| `provider` | string | `okta` | Token was issued by this provider |
-| `claims` | map | `groups: { contains: "admins" }` | Claim value matches |
+| Field      | Type   | Example                          | Matches when                      |
+| ---------- | ------ | -------------------------------- | --------------------------------- |
+| `identity` | string | `human`                          | Identity type matches             |
+| `provider` | string | `okta`                           | Token was issued by this provider |
+| `claims`   | map    | `groups: { contains: "admins" }` | Claim value matches               |
 
 ---
 

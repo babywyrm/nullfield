@@ -20,10 +20,10 @@ Tier 2, so it is not gated in CI. Verified on k3s v1.35.
 The controller has two ways of reconciling a `NullfieldPolicy`, and only one of
 them reaches a sidecar:
 
-| | What it writes | Who reads it |
-|---|---|---|
-| Default | A ConfigMap per policy, named `nullfield-policy-<name>` | Nothing, unless you wire it up yourself |
-| Active-target bridge | One ConfigMap you nominate, holding the policy you nominate | The sidecar that mounts it |
+|                      | What it writes                                              | Who reads it                            |
+| -------------------- | ----------------------------------------------------------- | --------------------------------------- |
+| Default              | A ConfigMap per policy, named `nullfield-policy-<name>`     | Nothing, unless you wire it up yourself |
+| Active-target bridge | One ConfigMap you nominate, holding the policy you nominate | The sidecar that mounts it              |
 
 The bridge is off unless `NULLFIELD_ACTIVE_TARGET_CM` **and**
 `NULLFIELD_ACTIVE_TARGET_LABEL` are both set. Miss either and `kubectl apply`
@@ -88,11 +88,11 @@ ordering guarantee, so keep it to one policy per label.
 Roughly **80 seconds**, measured. Three legs, and only the first is yours to
 tune:
 
-| Leg | Default | Tunable |
-|---|---|---|
-| CRD → ConfigMap | 30s poll | Yes, `NULLFIELD_CRD_WATCH_INTERVAL`. This demo sets 10s |
-| ConfigMap → the file in the pod | up to ~60s | Only by kubelet's sync period, cluster-wide |
-| File → sidecar's policy engine | 10s poll | No, it is hardcoded |
+| Leg                             | Default    | Tunable                                                 |
+| ------------------------------- | ---------- | ------------------------------------------------------- |
+| CRD → ConfigMap                 | 30s poll   | Yes, `NULLFIELD_CRD_WATCH_INTERVAL`. This demo sets 10s |
+| ConfigMap → the file in the pod | up to ~60s | Only by kubelet's sync period, cluster-wide             |
+| File → sidecar's policy engine  | 10s poll   | No, it is hardcoded                                     |
 
 Older versions of this page claimed 30 seconds, which was the first leg
 mistaken for the whole trip. If you need this to be fast, the kubelet leg is

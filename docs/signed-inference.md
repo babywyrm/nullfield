@@ -33,12 +33,12 @@ You can deploy signed inference mediation on:
 `pkg/inference` normalizes four standard LLM HTTP APIs into
 `Transport: "E"` (`policy.TransportModelFunctions`) CEL arguments:
 
-| Wire Family | Matched `POST` Paths | Extracted `request.arguments` |
-|---|---|---|
-| OpenAI / vLLM / LiteLLM / Azure OpenAI | `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `.../openai/deployments/<id>/chat/completions` | `model`, `stream`, `tool_names`, `max_tokens` (`max_completion_tokens` / `max_output_tokens`) |
-| Anthropic Messages | `/v1/messages` | `model`, `stream`, `tool_names`, `max_tokens` |
-| Native Ollama | `/api/chat`, `/api/generate` | `model`, `stream` (defaults to `true` per Ollama wire default), `tool_names`, `max_tokens` (`options.num_predict`) |
-| AWS Bedrock Converse | `/model/<modelId>/converse`, `/model/<modelId>/converse-stream` | URL-unescaped `model`, `stream`, `tool_names` (`toolConfig.tools[].toolSpec.name`), `max_tokens` (`inferenceConfig.maxTokens`) |
+| Wire Family                            | Matched `POST` Paths                                                                                       | Extracted `request.arguments`                                                                                                  |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| OpenAI / vLLM / LiteLLM / Azure OpenAI | `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `.../openai/deployments/<id>/chat/completions` | `model`, `stream`, `tool_names`, `max_tokens` (`max_completion_tokens` / `max_output_tokens`)                                  |
+| Anthropic Messages                     | `/v1/messages`                                                                                             | `model`, `stream`, `tool_names`, `max_tokens`                                                                                  |
+| Native Ollama                          | `/api/chat`, `/api/generate`                                                                               | `model`, `stream` (defaults to `true` per Ollama wire default), `tool_names`, `max_tokens` (`options.num_predict`)             |
+| AWS Bedrock Converse                   | `/model/<modelId>/converse`, `/model/<modelId>/converse-stream`                                            | URL-unescaped `model`, `stream`, `tool_names` (`toolConfig.tools[].toolSpec.name`), `max_tokens` (`inferenceConfig.maxTokens`) |
 
 ---
 

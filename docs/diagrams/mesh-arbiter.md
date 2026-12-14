@@ -40,11 +40,11 @@ waypoint sees the same empty source.
 Probing every source reachable from that filter chain, against live traffic:
 
 ```text
-downstreamSslConnection()                        nil      no TLS object at all
+downstreamSslConnection()                          nil    no TLS object at all
 downstreamSslConnection():uriSanPeerCertificate()  --     unreachable
-dynamicMetadata():get("istio_authn")             nil
-connection():ssl()                               nil
-filterState():get("io.istio.peer_principal")     FOUND ◄── the SPIFFE ID
+dynamicMetadata():get("istio_authn")               nil
+connection():ssl()                                 nil
+filterState():get("io.istio.peer_principal")       FOUND  ◄── the SPIFFE ID
 ```
 
 Istio publishes the terminated connection's peer identity into Envoy **filter
@@ -59,9 +59,9 @@ state**. That is how `AuthorizationPolicy` principals keep working at waypoints.
 │                                                              │
 │   filter state                                               │
 │   io.istio.peer_principal = spiffe://.../ns/agents/sa/runner │
-│              │                                               │
-│              │ read                                          │
-│              ▼                                               │
+│                  │                                           │
+│                  │ read                                      │
+│                  ▼                                           │
 │   ┌─────────────────────────────┐                            │
 │   │ Lua filter                  │  INSERT_BEFORE ext_authz   │
 │   │                             │                            │
@@ -172,9 +172,9 @@ and they must agree.
    Envoy returns 413                       Envoy forwards the first 8k
    BEFORE calling the check                + x-envoy-auth-partial-body: true
              │                                         │
-             │                                         ▼
+             ▼                                         ▼
    nullfield never sees it                 nullfield sees it is partial
-   and cannot observe it                             │
+   and cannot observe it                               │
              │                                         ▼
              ▼                              refuses to decide
    traffic broken                           reason_class: body_truncated
@@ -209,11 +209,12 @@ flowchart LR
   LLM["Upstream LLM<br/>(OpenAI / Anthropic / Ollama / Bedrock)"]
   EP["nullfield-extproc :9193"]
   Caller["Agent Pod"]
+  Strip["Always strip upstream<br/>Txn-Intent header first"]
 
-  LLM -->|1. ResponseHeaders| EP
-  Note1["Always strip upstream Txn-Intent header"] -.-> EP
-  LLM -->|2a. Buffered JSON body| EP -->|Add Header: Txn-Intent: JWS| Caller
-  LLM -->|2b. Streaming SSE chunks<br/>(forwarded with zero buffering lag)| EP -->|Inject event: nullfield.intent<br/>before data: [DONE]| Caller
+  Strip -.-> EP
+  LLM -->|"1. ResponseHeaders"| EP
+  LLM -->|"2a. Buffered JSON body"| EP -->|"Set Header:<br/>Txn-Intent: JWS"| Caller
+  LLM -->|"2b. Streaming SSE chunks<br/>zero buffering lag"| EP -->|"Splice SSE event:<br/>nullfield.intent before DONE"| Caller
 ```
 
 ---

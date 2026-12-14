@@ -231,19 +231,19 @@ curl -s "http://localhost:9093/admin/events?type=tool.held" | python3 -m json.to
 
 ## Step 7: What's different from sidecar-only mode
 
-| Capability | Sidecar-only | With controller | Status |
-|---|---|---|---|
-| Event stream | Per-sidecar logs | Unified — the controller aggregates every decision | Works |
-| Inventory | None | Every sidecar reports its tool and rule counts to `/admin/targets` | Works |
-| HOLD management | Local — approve via the sidecar's own admin port (`:9091`) | Intended: approve via controller admin (`:9093`) | **Not wired.** The hold manager is nil in controller mode, so HOLD denies outright |
-| BUDGET tracking | Per-sidecar counters | Intended: one counter across all sidecars | **Not wired.** Counters stay local and `/admin/budgets` stays empty |
+| Capability         | Sidecar-only                                               | With controller                                                      | Status                                                                             |
+| ------------------ | ---------------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Event stream       | Per-sidecar logs                                           | Unified — the controller aggregates every decision                   | Works                                                                              |
+| Inventory          | None                                                       | Every sidecar reports its tool and rule counts to `/admin/targets`   | Works                                                                              |
+| HOLD management    | Local — approve via the sidecar's own admin port (`:9091`) | Intended: approve via controller admin (`:9093`)                     | **Not wired.** The hold manager is nil in controller mode, so HOLD denies outright |
+| BUDGET tracking    | Per-sidecar counters                                       | Intended: one counter across all sidecars                            | **Not wired.** Counters stay local and `/admin/budgets` stays empty                |
+| Admin dashboard    | One per sidecar                                            | One for the entire cluster                                           | Works                                                                              |
+| Connected sidecars | N/A                                                        | `/admin/targets` shows all registered sidecars                       | Works                                                                              |
+| Failure mode       | Fully independent                                          | Sidecar falls back to local enforcement if controller is unreachable | Works                                                                              |
 
 Sidecar-only mode is the better choice today if you need HOLD, because there
 the hold manager exists and `/admin/holds` on the sidecar works. Demo 06 shows
 that path end to end.
-| Admin dashboard | One per sidecar | One for the entire cluster |
-| Connected sidecars | N/A | `/admin/targets` shows all registered sidecars |
-| Failure mode | Fully independent | Sidecar falls back to local enforcement if controller is unreachable |
 
 The controller is always opt-in. Omit `NULLFIELD_CONTROLLER_ADDR` and the sidecar works exactly as before.
 

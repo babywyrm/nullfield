@@ -87,10 +87,10 @@ curl -s -X POST localhost:9090/mcp -H 'Content-Type: application/json' -d '{
 
 Same outcome, different reason, and the difference is the point:
 
-| | Gate | Code | Means |
-|---|---|---|---|
-| `shell_exec` | registry | `-32003` | No such tool. Nobody could call it |
-| `github_delete_repo` | policy | `-32000` | Real tool. You are not authorized for it |
+|                      | Gate     | Code     | Means                                    |
+| -------------------- | -------- | -------- | ---------------------------------------- |
+| `shell_exec`         | registry | `-32003` | No such tool. Nobody could call it       |
+| `github_delete_repo` | policy   | `-32000` | Real tool. You are not authorized for it |
 
 Collapsing these into "blocked" costs you the ability to tell a
 misconfiguration from an attempt. A spike of `-32003` usually means a client

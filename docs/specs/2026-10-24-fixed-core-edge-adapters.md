@@ -122,16 +122,16 @@ run ID that budgets, the breaker and audit key on.
 so a controller can mint it with existing libraries and other services can
 read it.
 
-| Draft element | nullfield use |
-|---|---|
-| `Txn-Token` header, bare JWT | where the token is read |
-| `typ: txntoken+jwt` | required; an ordinary access token cannot stand in |
-| `aud` (trust domain) | required, must equal `runToken.audience` |
-| `exp`, `iat` | required; `maxLifetime` bounds the difference |
-| `txn` | the run ID: per-session budgets, audit `run_id`, `request.run.id` |
-| `req_wl` | must equal the attested workload principal: the binding |
-| `sub` | the principal; becomes `request.identity` |
-| `tctx` | `request.run.context`; where a controller narrows one run |
+| Draft element                | nullfield use                                                     |
+| ---------------------------- | ----------------------------------------------------------------- |
+| `Txn-Token` header, bare JWT | where the token is read                                           |
+| `typ: txntoken+jwt`          | required; an ordinary access token cannot stand in                |
+| `aud` (trust domain)         | required, must equal `runToken.audience`                          |
+| `exp`, `iat`                 | required; `maxLifetime` bounds the difference                     |
+| `txn`                        | the run ID: per-session budgets, audit `run_id`, `request.run.id` |
+| `req_wl`                     | must equal the attested workload principal: the binding           |
+| `sub`                        | the principal; becomes `request.identity`                         |
+| `tctx`                       | `request.run.context`; where a controller narrows one run         |
 
 Binding is on `req_wl`, not `sub`: in an on-behalf-of run `sub` is the human,
 and the pod is the workload that holds the token.

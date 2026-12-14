@@ -61,12 +61,12 @@ controller's endpoint must do:
 
 ## What it proves
 
-| # | Check | Result |
-|---|---|---|
-| 1 | Run A, calls 1 and 2 | 200 |
-| 2 | Run A, calls 3 and 4 | 403 at `gate: circuit` |
-| 3 | Run B on the same pod | 200 |
-| 4 | `circuit.tripped` in the audit log | exactly one for run A |
-| 5 | Kubernetes Event | one `CircuitTripped` on `ServiceAccount/mesh-demo-client`, annotated `nullfield.io/run-id` |
-| 6 | Webhook | one post for run A, signature verified |
-| 7 | Unsigned post to the receiver | 401 |
+| #   | Check                              | Result                                                                                     |
+| --- | ---------------------------------- | ------------------------------------------------------------------------------------------ |
+| 1   | Run A, calls 1 and 2               | 200                                                                                        |
+| 2   | Run A, calls 3 and 4               | 403 at `gate: circuit`                                                                     |
+| 3   | Run B on the same pod              | 200                                                                                        |
+| 4   | `circuit.tripped` in the audit log | exactly one for run A                                                                      |
+| 5   | Kubernetes Event                   | one `CircuitTripped` on `ServiceAccount/mesh-demo-client`, annotated `nullfield.io/run-id` |
+| 6   | Webhook                            | one post for run A, signature verified                                                     |
+| 7   | Unsigned post to the receiver      | 401                                                                                        |

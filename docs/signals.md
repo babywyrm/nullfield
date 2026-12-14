@@ -21,11 +21,11 @@ in the audit stream: as `arbiter.decision` on ext_authz, as `tool.denied` with
 `NULLFIELD_SIGNAL_EVENTS` selects other types, comma-separated, from those
 the binary emits. Any other value refuses to start.
 
-| Binary | Selectable |
-|---|---|
+| Binary               | Selectable                                                                                                                  |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `nullfield-extauthz` | `circuit.tripped` (default), `host.tainted` (default), `arbiter.decision` (every decision; high volume), `anomaly.velocity` |
-| `nullfield-tetragon` | `host.tainted` (default), `arbiter.decision`, `anomaly.velocity` |
-| `nullfield` | `circuit.tripped` (default), `tool.denied`, `anomaly.velocity`, `identity.failed`, `hold.created` |
+| `nullfield-tetragon` | `host.tainted` (default), `arbiter.decision`, `anomaly.velocity`                                                            |
+| `nullfield`          | `circuit.tripped` (default), `tool.denied`, `anomaly.velocity`, `identity.failed`, `hold.created`                           |
 
 On ext_authz the event carries `run_id` and the attested
 `workload_principal`; on the proxy, `session_id` and `identity`.
@@ -34,13 +34,13 @@ On ext_authz the event carries `run_id` and the attested
 
 Each channel is optional and independent; enable any combination.
 
-| Variable | Meaning |
-|---|---|
-| `NULLFIELD_SIGNAL_EVENTS` | Event types to deliver. Default `circuit.tripped` |
-| `NULLFIELD_SIGNAL_KUBE_EVENTS` | `true` records Kubernetes Events |
-| `NULLFIELD_SIGNAL_WEBHOOK_URL` | POSTs each event here |
+| Variable                               | Meaning                                                                                                                                            |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NULLFIELD_SIGNAL_EVENTS`              | Event types to deliver. Default `circuit.tripped`                                                                                                  |
+| `NULLFIELD_SIGNAL_KUBE_EVENTS`         | `true` records Kubernetes Events                                                                                                                   |
+| `NULLFIELD_SIGNAL_WEBHOOK_URL`         | POSTs each event here                                                                                                                              |
 | `NULLFIELD_SIGNAL_WEBHOOK_SECRET_FILE` | Signing secret, required with the URL. A file, so it can come from a Secret (External Secrets Operator included) and never sits in the environment |
-| `NULLFIELD_AUDIT_ENDPOINT` | OTLP gRPC endpoint: every audit event as a span, signals included |
+| `NULLFIELD_AUDIT_ENDPOINT`             | OTLP gRPC endpoint: every audit event as a span, signals included                                                                                  |
 
 A channel that is asked for and cannot be built refuses to start: an
 unreadable secret file, a URL with no scheme, Kubernetes Events off-cluster.
@@ -49,14 +49,14 @@ unreadable secret file, a URL with no scheme, Kubernetes Events off-cluster.
 
 An `events.k8s.io/v1` Event in the workload's namespace:
 
-| Field | Value |
-|---|---|
-| `regarding` | the caller's ServiceAccount, from its attested SPIFFE ID |
-| `reason` | the event type in CamelCase: `CircuitTripped` |
-| `type` | `Warning` |
-| `note` | `run <id>: <reason>` |
-| `reportingController` | `nullfield.io/extauthz` |
-| annotations | `nullfield.io/run-id`, `nullfield.io/workload`, `nullfield.io/reason-class`, and `nullfield.io/target` and `nullfield.io/action` when set |
+| Field                 | Value                                                                                                                                     |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `regarding`           | the caller's ServiceAccount, from its attested SPIFFE ID                                                                                  |
+| `reason`              | the event type in CamelCase: `CircuitTripped`                                                                                             |
+| `type`                | `Warning`                                                                                                                                 |
+| `note`                | `run <id>: <reason>`                                                                                                                      |
+| `reportingController` | `nullfield.io/extauthz`                                                                                                                   |
+| annotations           | `nullfield.io/run-id`, `nullfield.io/workload`, `nullfield.io/reason-class`, and `nullfield.io/target` and `nullfield.io/action` when set |
 
 A controller that already watches the API server can watch these:
 
@@ -99,9 +99,9 @@ rules:
 
 The audit event as JSON, signed:
 
-| Header | Value |
-|---|---|
-| `X-Nullfield-Timestamp` | Unix seconds |
+| Header                  | Value                                                 |
+| ----------------------- | ----------------------------------------------------- |
+| `X-Nullfield-Timestamp` | Unix seconds                                          |
 | `X-Nullfield-Signature` | `sha256=` + hex HMAC-SHA256 over timestamp, `.`, body |
 
 The receiver must check the signature with a constant-time compare and reject

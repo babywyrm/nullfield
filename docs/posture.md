@@ -41,10 +41,10 @@ next outbound call.
 
 Two deployment topologies share the same packages:
 
-| Topology | How it runs | Use when |
-|---|---|---|
+| Topology                     | How it runs                                                                                                                                                                                                                                  | Use when                                                                                                                                         |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Multi-node (recommended)** | `nullfield-tetragon` DaemonSet reads `/var/run/tetragon/tetragon.sock` on each worker node and calls `PostureSync.ReportTaint` on `nullfield-controller`. Unprivileged `nullfield-extauthz` replicas subscribe to `PostureSync.WatchTaints`. | Multi-node EKS, GKE, AKS, or k3s where waypoints and workloads can land on different nodes, or where `ext_authz` must stay `runAsNonRoot: true`. |
-| **Single-node co-located** | Set `NULLFIELD_TETRAGON_ADDR=unix:///var/run/tetragon/tetragon.sock` directly on `nullfield-extauthz`. | Single-node lab clusters without `nullfield-controller`. |
+| **Single-node co-located**   | Set `NULLFIELD_TETRAGON_ADDR=unix:///var/run/tetragon/tetragon.sock` directly on `nullfield-extauthz`.                                                                                                                                       | Single-node lab clusters without `nullfield-controller`.                                                                                         |
 
 ### Multi-node invariants
 
@@ -65,15 +65,15 @@ Two deployment topologies share the same packages:
 
 ## Configuration
 
-| Variable | Binary | Default | Meaning |
-|---|---|---|---|
-| `NULLFIELD_TETRAGON_ADDR` | `nullfield-tetragon`, `nullfield-extauthz` | `unix:///var/run/tetragon/tetragon.sock` (`tetragon`), empty (`extauthz`) | Tetragon gRPC socket (`unix://` or mutual TLS) |
-| `NULLFIELD_TETRAGON_MODE` | `nullfield-tetragon`, `nullfield-extauthz` | `observe` (or matches `NULLFIELD_EXTAUTHZ_MODE`) | `observe` or `enforce` |
-| `NULLFIELD_TAINT_TTL` | `nullfield-tetragon`, `nullfield-extauthz` | `15m` | Duration a taint stays active unless cleared |
-| `NULLFIELD_TRUST_DOMAIN` | `nullfield-tetragon`, `nullfield-extauthz` | `cluster.local` | SPIFFE trust domain for pod ServiceAccount resolution |
-| `NULLFIELD_TETRAGON_ALLOW_NAMESPACES` | `nullfield-tetragon`, `nullfield-extauthz` | _(all non-denied)_ | Comma-separated namespaces passed to Tetragon's `allow_list` |
-| `NULLFIELD_TETRAGON_DENY_NAMESPACES` | `nullfield-tetragon`, `nullfield-extauthz` | `kube-system,istio-system,gatekeeper-system,envoy-gateway-system,envoy-ai-gateway-system` | Comma-separated namespaces excluded in Tetragon's `deny_list` |
-| `NULLFIELD_CONTROLLER_ADDR` | `nullfield-tetragon`, `nullfield-extauthz` | _(empty)_ | `nullfield-controller` gRPC address (`:9092`) for `PostureSync` |
+| Variable                              | Binary                                     | Default                                                                                   | Meaning                                                         |
+| ------------------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `NULLFIELD_TETRAGON_ADDR`             | `nullfield-tetragon`, `nullfield-extauthz` | `unix:///var/run/tetragon/tetragon.sock` (`tetragon`), empty (`extauthz`)                 | Tetragon gRPC socket (`unix://` or mutual TLS)                  |
+| `NULLFIELD_TETRAGON_MODE`             | `nullfield-tetragon`, `nullfield-extauthz` | `observe` (or matches `NULLFIELD_EXTAUTHZ_MODE`)                                          | `observe` or `enforce`                                          |
+| `NULLFIELD_TAINT_TTL`                 | `nullfield-tetragon`, `nullfield-extauthz` | `15m`                                                                                     | Duration a taint stays active unless cleared                    |
+| `NULLFIELD_TRUST_DOMAIN`              | `nullfield-tetragon`, `nullfield-extauthz` | `cluster.local`                                                                           | SPIFFE trust domain for pod ServiceAccount resolution           |
+| `NULLFIELD_TETRAGON_ALLOW_NAMESPACES` | `nullfield-tetragon`, `nullfield-extauthz` | _(all non-denied)_                                                                        | Comma-separated namespaces passed to Tetragon's `allow_list`    |
+| `NULLFIELD_TETRAGON_DENY_NAMESPACES`  | `nullfield-tetragon`, `nullfield-extauthz` | `kube-system,istio-system,gatekeeper-system,envoy-gateway-system,envoy-ai-gateway-system` | Comma-separated namespaces excluded in Tetragon's `deny_list`   |
+| `NULLFIELD_CONTROLLER_ADDR`           | `nullfield-tetragon`, `nullfield-extauthz` | _(empty)_                                                                                 | `nullfield-controller` gRPC address (`:9092`) for `PostureSync` |
 
 ## Operator inspection and remediation
 

@@ -16,10 +16,10 @@ any conformant Kubernetes cluster (k3s, EKS, GKE, AKS).
 
 ```text
   normalize at the edge              decide in the middle        act at the edge
-  ───────────────────────────        ────────────────────        ──────────────────────────
+  ───────────────────────────        ────────────────────        ───────────────────────
   1. Workload   (SPIFFE / Teleport)
   2. Authority  (Txn-Token + OBO)    gates + policy engine       allow, deny, hold, scope,
-  3. Posture    (Tetragon eBPF)  ──► same core regardless   ──►  taint workload/run,
+  3. Posture    (Tetragon eBPF)  ──► same core regardless   ──►  taint workload or run,
   4. Intent     (RFC 9421 + JWS)     of target or cloud          mint Txn-Intent, emit
   5. Credential (brokered at edge)                               TracingPolicyNamespaced
 ```
@@ -136,11 +136,11 @@ cross the socket.
 
 #### Event normalization into `policy.Request`
 
-| Tetragon event | `Transport` | `Operation` | `Target` | `Arguments` populated for CEL |
-|---|---|---|---|---|
-| `PROCESS_EXEC` | `"D"` | `"execve"` | `process.binary` | `argv`, `cwd`, `uid`, `parent_binary`, `in_init_tree`, `pod_uid`, `container` |
-| `PROCESS_KPROBE` (`security_file_open`) | `"C"` | `"file.open"` | file path arg | `flags`, `binary`, `uid`, `in_init_tree`, `pod_uid`, `container` |
-| `PROCESS_KPROBE` (`tcp_connect`) | `"B"` | `"tcp.connect"` | `addr:port` | `binary`, `uid`, `in_init_tree`, `pod_uid`, `container` |
+| Tetragon event                          | `Transport` | `Operation`     | `Target`         | `Arguments` populated for CEL                                                 |
+| --------------------------------------- | ----------- | --------------- | ---------------- | ----------------------------------------------------------------------------- |
+| `PROCESS_EXEC`                          | `"D"`       | `"execve"`      | `process.binary` | `argv`, `cwd`, `uid`, `parent_binary`, `in_init_tree`, `pod_uid`, `container` |
+| `PROCESS_KPROBE` (`security_file_open`) | `"C"`       | `"file.open"`   | file path arg    | `flags`, `binary`, `uid`, `in_init_tree`, `pod_uid`, `container`              |
+| `PROCESS_KPROBE` (`tcp_connect`)        | `"B"`       | `"tcp.connect"` | `addr:port`      | `binary`, `uid`, `in_init_tree`, `pod_uid`, `container`                       |
 
 `in_init_tree == false` identifies processes injected via `kubectl exec`,
 `crictl exec`, or `docker exec`, closing the exec-upgrade blind spot noted in
@@ -304,10 +304,12 @@ published via JWKS):
   chunks arrive. `ext_proc` accumulates `tool_calls` deltas across SSE `data:`
   frames without delaying token streaming and injects a terminal SSE event
   before `data: [DONE]`:
+
   ```text
   event: nullfield.intent
   data: {"txn_intent":"<jws>"}
   ```
+
   When HTTP/2 trailers are negotiated, `ext_proc` also emits `txn-intent` as a
   response trailer.
 
@@ -404,13 +406,13 @@ Compilation rules:
 Every target below composes over the five facts as data and edge configuration,
 requiring zero provider-specific branches in `pkg/policy` or `pkg/gates`:
 
-| Pathway | Workload & Authority | Posture & Intent | Upstream Semantics & Credentials |
-|---|---|---|---|
-| **OAuth / OIDC** (Okta, ZITADEL, GitHub OIDC, EKS IRSA) | SPIFFE + `Txn-Token` + OBO `Authorization` JWT (`requireActChain`, `audienceMustNarrow`, `maxDepth`) | Taint gate blocks tokens stolen from a compromised pod | JWKS validation per issuer; tokens scoped per audience |
-| **REST SaaS** (GitHub, Jira/Atlassian, Anchore, PagerDuty) | SPIFFE + `Txn-Token` (`tctx` narrows repos/projects) | `Txn-Intent` or REST call after clean posture | `operations/<provider>.yaml` maps REST paths to named actions; egress Envoy injects SaaS token and originates TLS |
-| **Kubernetes API** (`kubectl`, controllers) | SPIFFE + `Txn-Token` | Tetragon flags `in_init_tree == false` (`kubectl exec`) and unauthorized SA token file reads | `operations/kubernetes.yaml` names resource verbs; routed through explicit apiserver egress proxy |
-| **Teleport** (`tbot` Machine ID, App Access) | `TeleportAttester` (`attester: teleport`) + `Txn-Token` | Tetragon `denyPaths` guards `/var/lib/teleport/bot` identity files on disk | Teleport short-lived X.509 / JWT at proxy |
-| **MCP Servers** (Camazotz, DVMCP, internal/3P tools) | SPIFFE + `Txn-Token` (`forwardTo` / `delegates` / exchange) | `Txn-Intent` proves LLM origin + exact JCS args; Tetragon watches inside MCP pod for RCE/subprocess | `ToolRegistry` + `NullfieldPolicy` (bootstrapped via `mcpnuke --generate-policy`) |
+| Pathway                                                    | Workload & Authority                                                                                 | Posture & Intent                                                                                    | Upstream Semantics & Credentials                                                                                  |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **OAuth / OIDC** (Okta, ZITADEL, GitHub OIDC, EKS IRSA)    | SPIFFE + `Txn-Token` + OBO `Authorization` JWT (`requireActChain`, `audienceMustNarrow`, `maxDepth`) | Taint gate blocks tokens stolen from a compromised pod                                              | JWKS validation per issuer; tokens scoped per audience                                                            |
+| **REST SaaS** (GitHub, Jira/Atlassian, Anchore, PagerDuty) | SPIFFE + `Txn-Token` (`tctx` narrows repos/projects)                                                 | `Txn-Intent` or REST call after clean posture                                                       | `operations/<provider>.yaml` maps REST paths to named actions; egress Envoy injects SaaS token and originates TLS |
+| **Kubernetes API** (`kubectl`, controllers)                | SPIFFE + `Txn-Token`                                                                                 | Tetragon flags `in_init_tree == false` (`kubectl exec`) and unauthorized SA token file reads        | `operations/kubernetes.yaml` names resource verbs; routed through explicit apiserver egress proxy                 |
+| **Teleport** (`tbot` Machine ID, App Access)               | `TeleportAttester` (`attester: teleport`) + `Txn-Token`                                              | Tetragon `denyPaths` guards `/var/lib/teleport/bot` identity files on disk                          | Teleport short-lived X.509 / JWT at proxy                                                                         |
+| **MCP Servers** (Camazotz, DVMCP, internal/3P tools)       | SPIFFE + `Txn-Token` (`forwardTo` / `delegates` / exchange)                                          | `Txn-Intent` proves LLM origin + exact JCS args; Tetragon watches inside MCP pod for RCE/subprocess | `ToolRegistry` + `NullfieldPolicy` (bootstrapped via `mcpnuke --generate-policy`)                                 |
 
 ---
 

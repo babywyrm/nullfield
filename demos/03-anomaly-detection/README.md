@@ -77,11 +77,11 @@ sessions does not evade it; using a different identity does.
 
 ## The three are independent
 
-| Detection | Config | Refusal | Keyed on |
-|---|---|---|---|
+| Detection       | Config                    | Refusal  | Keyed on             |
+| --------------- | ------------------------- | -------- | -------------------- |
 | Session binding | `integrity.bindToSession` | `-32001` | session id → subject |
-| Replay | `integrity.detectReplay` | `-32001` | `jti` |
-| Velocity | `anomaly.velocity` | `-32004` | subject |
+| Replay          | `integrity.detectReplay`  | `-32001` | `jti`                |
+| Velocity        | `anomaly.velocity`        | `-32004` | subject              |
 
 Each is opt-in on its own. The audit trail separates them: velocity alerts
 carry `"gate":"anomaly"` and a `velocity_limit` reason class, integrity

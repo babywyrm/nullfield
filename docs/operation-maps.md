@@ -27,12 +27,12 @@ operations:
     path: /repos/{owner}/{repo}/issues
 ```
 
-| Field | Meaning |
-|---|---|
-| `target` | Host, lowercase, no port. One file per target. |
-| `operations[].name` | The name rules match on. |
-| `operations[].method` | HTTP method, case-insensitive. |
-| `operations[].path` | Absolute path. `{name}` matches exactly one segment and becomes a parameter. |
+| Field                 | Meaning                                                                      |
+| --------------------- | ---------------------------------------------------------------------------- |
+| `target`              | Host, lowercase, no port. One file per target.                               |
+| `operations[].name`   | The name rules match on.                                                     |
+| `operations[].method` | HTTP method, case-insensitive.                                               |
+| `operations[].path`   | Absolute path. `{name}` matches exactly one segment and becomes a parameter. |
 
 The service refuses to start when the directory is unreadable or holds no
 maps, or when any map has an unknown field, a missing name, method or target,

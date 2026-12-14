@@ -9,13 +9,13 @@ This demo shows the least-privilege authoring model without requiring Kubernetes
 
 ## What This Demonstrates
 
-| Tool | Compiled action | Why |
-|---|---|---|
-| `echo` | `ALLOW` | Safe read-style status check |
-| `github_create_pr` | `SCOPE` | Credential is injected only for this declared path |
-| `pagerduty_resolve` | `HOLD` | Operational write requires approval |
-| `dangerous_tool` | `DENY` | Outside the known acceptable path |
-| everything else | `DENY` | Default deny |
+| Tool                | Compiled action | Why                                                |
+| ------------------- | --------------- | -------------------------------------------------- |
+| `echo`              | `ALLOW`         | Safe read-style status check                       |
+| `github_create_pr`  | `SCOPE`         | Credential is injected only for this declared path |
+| `pagerduty_resolve` | `HOLD`          | Operational write requires approval                |
+| `dangerous_tool`    | `DENY`          | Outside the known acceptable path                  |
+| everything else     | `DENY`          | Default deny                                       |
 
 ## Run
 

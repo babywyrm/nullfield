@@ -4,7 +4,7 @@ Proves that a host-level violation inside a pod (`execve` of an interactive shel
 
 ## Topology
 
-```
+```text
 mesh-demo-client pod (/bin/sh)
   │
   ▼ (kernel tracepoint)
@@ -20,8 +20,8 @@ nullfield-tetragon DaemonSet
       nullfield-controller (:9092 gRPC / :9093 /admin/posture)
         │
         ▼ (gRPC PostureSync.WatchTaints server stream)
-      nullfield-extauthz (unprivileged, in-memory Mirror; NOT_SERVING until initial snapshot syncs)
-        │
+      nullfield-extauthz (unprivileged, in-memory Mirror;
+        │                 holds NOT_SERVING until initial snapshot syncs)
         ▲ (ext_authz Check)
       mesh-demo-waypoint (HTTP 403, gate=posture, reason_class=host_tainted)
 ```

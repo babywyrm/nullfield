@@ -13,18 +13,29 @@ Companions: [end-to-end-ensemble.md](end-to-end-ensemble.md),
 
 ```mermaid
 flowchart LR
-  Req["Inbound Call<br/>(Proxy :9090 or ext_authz :9191)"]
-  G0["0. POSTURE<br/>Tetragon run/principal clean?"]
-  G1["1. IDENTITY & RUN TOKEN<br/>Bearer JWT · Txn-Token (req_wl, txn)"]
-  G2["2. HTTP SIGNATURE<br/>RFC 9530 Digest + RFC 9421 == cnf.jkt"]
-  G3["3. REGISTRY<br/>MCP tool registered?"]
-  G4["4. INTENT<br/>Txn-Intent JWS + JCS args_sha256 + slot"]
-  G5["5. CIRCUIT / INTEGRITY<br/>Run call/duration & session bounds"]
-  G6["6. POLICY ENGINE (CEL)<br/>ALLOW · DENY · HOLD · SCOPE · BUDGET"]
-  G7["7. RATE · BUDGET · VELOCITY<br/>Shared per-run (txn) & per-principal quotas"]
-  Act["Audit + Forward<br/>(Strip internal headers, SCOPE credentials)"]
+  subgraph PrePolicy["Stage 1: Attestation & Proof of Intent"]
+    direction TB
+    Req["Inbound Call<br/>(Proxy :9090 or ext_authz :9191)"]
+    G0["0. POSTURE<br/>Tetragon run / principal clean?"]
+    G1["1. IDENTITY & RUN TOKEN<br/>Bearer JWT · Txn-Token (req_wl, txn)"]
+    G2["2. HTTP SIGNATURE<br/>RFC 9530 Digest + RFC 9421 == cnf.jkt"]
+    G3["3. REGISTRY<br/>MCP tool registered?"]
+    G4["4. INTENT<br/>Txn-Intent JWS + JCS args_sha256 + slot"]
+    Req --> G0 --> G1 --> G2 --> G3 --> G4
+  end
 
-  Req --> G0 --> G1 --> G2 --> G3 --> G4 --> G5 --> G6 --> G7 --> Act
+  subgraph PolicyStage["Stage 2: Bounds, Policy, Quotas & Actuation"]
+    direction TB
+    G5["5. CIRCUIT / INTEGRITY<br/>Run call / duration & session bounds"]
+    G6["6. POLICY ENGINE (CEL)<br/>ALLOW · DENY · HOLD · SCOPE · BUDGET"]
+    G7["7. RATE · BUDGET · VELOCITY<br/>Shared per-run (txn) & per-principal quotas"]
+    Act["Audit + Forward<br/>(Strip internal headers · SCOPE credentials)"]
+    Deny["Fail Closed on Any Gate Refusal<br/>JSON-RPC -3200x or HTTP 401 / 403 / 429"]
+    G5 --> G6 --> G7 --> Act
+    G6 -.->|"refusal"| Deny
+  end
+
+  PrePolicy --> PolicyStage
 ```
 
 ---
@@ -32,9 +43,9 @@ flowchart LR
 ## Classic Proxy Gate Detail (`tools/call`)
 
 ```text
-tools/call request
-        │
-        ▼
+        tools/call request
+                │
+                ▼
 ┌───────────────────────────────────┐
 │  GATE 1: IDENTITY                 │
 │                                   │
@@ -108,7 +119,7 @@ tools/call request
                 │
                 ▼
 ┌───────────────────────────────────┐
-│  GATE 7: VELOCITY / ANOMALY      │
+│  GATE 7: VELOCITY / ANOMALY       │
 │  (opt-in)                         │
 │                                   │
 │  Per-identity call rate within    │
@@ -143,13 +154,13 @@ tools/call request
 
 The policy engine (gate 5) produces one of five actions:
 
-| Action | Behavior |
-|--------|----------|
-| ALLOW | Forward the request immediately |
-| DENY | Reject with -32000 |
-| HOLD | Park request, notify human, wait for approval/timeout |
-| SCOPE | Modify request args (strip/inject), redact response patterns |
-| BUDGET | Allow but enforce per-identity/session call + token quotas |
+| Action | Behavior                                                     |
+| ------ | ------------------------------------------------------------ |
+| ALLOW  | Forward the request immediately                              |
+| DENY   | Reject with -32000                                           |
+| HOLD   | Park request, notify human, wait for approval/timeout        |
+| SCOPE  | Modify request args (strip/inject), redact response patterns |
+| BUDGET | Allow but enforce per-identity/session call + token quotas   |
 
 These compose. A single request may trigger multiple actions (e.g. SCOPE + BUDGET on the same rule).
 
@@ -179,8 +190,9 @@ For each rule in policy.rules:
     ├─ Does rule.requireIdentity == true and identity is nil?
     │   YES ──► DENY (identity required but missing)
     │
-    ├─ Do per-rule identity / OBO delegation guards (requireActChain, maxDepth, audienceMustNarrow) pass?
-    │   NO  ──► skip this rule (so a stricter rule can fall through to a narrower rule)
+    ├─ Do per-rule identity / OBO delegation guards pass
+    │   (requireActChain, maxDepth, audienceMustNarrow)?
+    │   NO  ──► skip this rule (fall through to a narrower rule)
     │
     └─ MATCH FOUND
         ├─ rule.action == ALLOW  ──► forward (check budget if present)
@@ -197,19 +209,19 @@ No rule matched? ──► DENY (default deny posture)
 A [CEL](https://cel.dev) expression over one variable, `request`. It must
 compile and return a bool, or the policy refuses to load.
 
-| Field | Value |
-|---|---|
-| `request.method` | MCP method (e.g. `tools/call`) or HTTP method |
-| `request.tool` | MCP tool name (empty on non-MCP transports) |
-| `request.arguments` | Call arguments map: MCP `arguments`, LLM metadata (`model`, `stream`, `tool_names`, `max_tokens`) on `Transport E`, or Tetragon metadata (`pod_labels`, `in_init_tree`, `argv`, `flags`, `tracing_policy`) on `Transports B/C/D` |
-| `request.transport` | `A` (MCP), `B` (wire REST API / raw `tcp_connect`), `C` (file open kprobe/LSM), `D` (subprocess `execve` / `linux_binprm`), `E` (LLM inference) |
-| `request.target` | Host/path/binary acted on (verified Service host on `A/B/E`, file path on `C`, binary path on `D`, `ip:port` on `tcp_connect`) |
-| `request.target_ip` | Canonical IP parsed from `request.target` (empty when non-IP); pairs with CEL `isIP(request.target_ip) && cidr("10.0.0.0/8").containsIP(request.target_ip)` |
-| `request.operation` | `METHOD /path` on HTTP/inference, `execve` on `D`, `file.open` on `C`, `tcp.connect` on `B` kprobes |
-| `request.action`, `request.params` | [Operation map](../operation-maps.md) action name and extracted path parameters |
-| `request.identity` | `subject`, `issuer`, `type`, `provider`, `scopes`, `groups`, `claims`; absent when unauthenticated |
-| `request.run` | `id` (`txn`), `workload` (`req_wl`), `presenter`, `context` (`tctx`) from a verified [run token](../identity-policy.md#run-tokens-ext_authz) |
-| `request.intent` | `jti`, `issuer`, `model`, `run_id`, `workload` from a verified [`Txn-Intent` receipt](../signed-intent.md); absent without one |
+| Field                              | Value                                                                                                                                                                                                                            |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `request.method`                   | MCP method (e.g. `tools/call`) or HTTP method                                                                                                                                                                                    |
+| `request.tool`                     | MCP tool name (empty on non-MCP transports)                                                                                                                                                                                      |
+| `request.arguments`                | Call arguments map: MCP `arguments`, LLM metadata (`model`, `stream`, `tool_names`, `max_tokens`) on `Transport E`, or Tetragon metadata (`pod_labels`, `in_init_tree`, `argv`, `flags`, `tracing_policy`) on `Transports B/C/D` |
+| `request.transport`                | `A` (MCP), `B` (wire REST API / raw `tcp_connect`), `C` (file open kprobe/LSM), `D` (subprocess `execve` / `linux_binprm`), `E` (LLM inference)                                                                                  |
+| `request.target`                   | Host/path/binary acted on (verified Service host on `A/B/E`, file path on `C`, binary path on `D`, `ip:port` on `tcp_connect`)                                                                                                   |
+| `request.target_ip`                | Canonical IP parsed from `request.target` (empty when non-IP); pairs with CEL `isIP(request.target_ip) && cidr("10.0.0.0/8").containsIP(request.target_ip)`                                                                      |
+| `request.operation`                | `METHOD /path` on HTTP/inference, `execve` on `D`, `file.open` on `C`, `tcp.connect` on `B` kprobes                                                                                                                              |
+| `request.action`, `request.params` | [Operation map](../operation-maps.md) action name and extracted path parameters                                                                                                                                                  |
+| `request.identity`                 | `subject`, `issuer`, `type`, `provider`, `scopes`, `groups`, `claims`; absent when unauthenticated                                                                                                                               |
+| `request.run`                      | `id` (`txn`), `workload` (`req_wl`), `presenter`, `context` (`tctx`) from a verified [run token](../identity-policy.md#run-tokens-ext_authz)                                                                                     |
+| `request.intent`                   | `jti`, `issuer`, `model`, `run_id`, `workload` from a verified [`Txn-Intent` receipt](../signed-intent.md); absent without one                                                                                                   |
 
 ```yaml
 - action: ALLOW
@@ -230,72 +242,72 @@ are caller-supplied.
 
 Every gate decision emits a structured audit event:
 
-| Gate | Pass event | Fail event |
-|------|-----------|------------|
-| Identity | (implicit — continues) | `identity.failed` |
-| Registry | (implicit — continues) | `tool.denied` (reason: "not registered") |
-| Integrity | (implicit — continues) | `identity.failed` (reason: integrity violation) |
-| Circuit Breaker | (implicit — continues) | `circuit.tripped` |
-| Policy | `tool.allowed` | `tool.denied` (reason: "denied by policy") |
-| Budget | (implicit — continues) | `tool.denied` (reason: "budget exhausted") |
-| Velocity | `anomaly.velocity` (alert) | `tool.denied` (reason: "velocity limit") |
-| HOLD | `hold.created` / `hold.approved` | `tool.denied` (reason: "hold denied/timeout") |
-| SCOPE | `scope.modified` | `tool.denied` (reason: "scope violation") |
+| Gate            | Pass event                       | Fail event                                      |
+| --------------- | -------------------------------- | ----------------------------------------------- |
+| Identity        | (implicit — continues)           | `identity.failed`                               |
+| Registry        | (implicit — continues)           | `tool.denied` (reason: "not registered")        |
+| Integrity       | (implicit — continues)           | `identity.failed` (reason: integrity violation) |
+| Circuit Breaker | (implicit — continues)           | `circuit.tripped`                               |
+| Policy          | `tool.allowed`                   | `tool.denied` (reason: "denied by policy")      |
+| Budget          | (implicit — continues)           | `tool.denied` (reason: "budget exhausted")      |
+| Velocity        | `anomaly.velocity` (alert)       | `tool.denied` (reason: "velocity limit")        |
+| HOLD            | `hold.created` / `hold.approved` | `tool.denied` (reason: "hold denied/timeout")   |
+| SCOPE           | `scope.modified`                 | `tool.denied` (reason: "scope violation")       |
 
 Non-`tools/call` methods emit `mcp.request` and are forwarded without gate evaluation.
 
 ---
 
-## Two Entries, Different Chains
+## Two Entries, Shared Core
 
-Everything above describes **proxy mode**. The `ext_authz` decision service runs
-the same registry, circuit, policy, rate, budget and velocity gates — one
-implementation, `pkg/gates`, shared by both — but not the rest, and the
-difference is not cosmetic: assuming all nine apply there would be a security
-error.
+Both front doors share the same `pkg/gates` and `pkg/policy` engine, while
+adapting how traffic enters and exits:
 
 ```text
-  PROXY MODE (:9090)                    EXT_AUTHZ MODE (:9191)
-  in the request path                   beside it
+  PROXY MODE (:9090)                      EXT_AUTHZ + EXT_PROC (:9191 / :9193)
+  in the HTTP path                        beside Envoy / Istio waypoint
 
-  HTTP request                          Envoy CheckRequest
-       │                                     │
-       │                                     ▼
-       │                              ┌──────────────┐
-       │                              │  TRANSLATE   │  extract attributes
-       │                              │  ATTEST      │  workload identity
-       │                              │  TRUNCATION  │  is the body whole?
-       │                              │  TARGET      │  does Host name the routed Service?
-       │                              └──────┬───────┘  no ──► refuse to decide
-       ▼                                     │
-  1. IDENTITY      (token)              ─────►  RUN TOKEN (when runToken is set)
-  2. REGISTRY  ◄──────────────────────────►  REGISTRY  (MCP calls only)
-  3. INTEGRITY                          ─────┤  not run
-  4. CIRCUIT  ◄───────────────────────────►  CIRCUIT   (per run, see below)
-       │                                     │
-  5. POLICY  ◄─── the same engine, ─────►  POLICY
-       │          the same rules            │
-     RATE      ◄──────────────────────────►  RATE      (per workload)
-  6. BUDGET    ◄──────────────────────────►  BUDGET    (per workload / per run)
-  7. VELOCITY  ◄──────────────────────────►  VELOCITY  (per workload)
-       │                                     │
-       ▼                                     ▼
-  8. AUDIT  tool.allowed/denied         AUDIT  arbiter.decision
-       │                                      + provenance
-       ▼                                      + counterfactual
-  9. FORWARD to upstream                      │
-       │                                      ▼
-       ▼                                 OK / Denied to Envoy
-  SCOPE the response                     (Envoy forwards or blocks)
+  HTTP request                            Envoy CheckRequest (:9191)
+        │                                         │
+        │                                         ▼
+        │                                 ┌────────────────┐
+        │                                 │  TRANSLATE     │  extract attributes
+        │                                 │  ATTEST        │  SPIFFE / Teleport
+        │                                 │  TRUNCATION    │  is the body whole?
+        │                                 │  TARGET        │  verified Service?
+        │                                 └───────┬────────┘  no ──► refuse
+        ▼                                         ▼
+  0. POSTURE       ◄───────────────────────────►  POSTURE      (in-memory Mirror)
+  1. IDENTITY      (JWT / Txn-Token)      ─────►  RUN TOKEN    (bound to req_wl)
+  2. HTTP SIG      ◄───────────────────────────►  HTTP SIG     (RFC 9421 == cnf.jkt)
+  3. REGISTRY      ◄───────────────────────────►  REGISTRY     (MCP calls only)
+  4. INTENT        ◄───────────────────────────►  INTENT       (Txn-Intent + JCS)
+  5. INTEGRITY     (MCP session)          ─────┤  (sessionless)
+  6. CIRCUIT       ◄───────────────────────────►  CIRCUIT      (per run txn)
+        │                                         │
+  7. POLICY        ◄───── same CEL engine ─────►  POLICY       (Transports A, B, E)
+        │                 and same rules          │
+  8. QUOTAS        ◄───────────────────────────►  QUOTAS       (rate/budget/velocity)
+        │                                         │
+        ▼                                         ▼
+  9. AUDIT         tool.* / arbiter.*             AUDIT        arbiter.decision
+        │                                         │            + provenance
+        ▼                                         ▼            + counterfactual
+ 10. FORWARD       strip internal headers         OK / Denied to Envoy
+        │          + SCOPE credentials            │
+        ▼                                         ▼
+     RESPONSE      SCOPE redaction or             ext_proc (:9193) mints
+                   mint Txn-Intent                Txn-Intent (Header or SSE)
 ```
 
-### Why the difference
+### Why the differences exist
 
-| Gate | Absent from `ext_authz` because |
-|------|--------------------------------|
-| Identity | Superseded, not missing. The caller is attested from the mesh instead of presenting a token. A [run token](../identity-policy.md#run-tokens-ext_authz), when the policy sets `runToken`, adds the run and its principal, bound to that attestation. |
-| Integrity | Keyed on the MCP session, which the mesh does not carry. |
-| SCOPE / response | Structurally impossible: `ext_authz` sees requests only and cannot mutate them. Needs `ext_proc`. |
+| Capability                    | How `ext_authz` / `ext_proc` handles it                                                                                                                                      |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Caller identity               | Attested from the mesh (`io.istio.peer_principal` / mTLS / Teleport) instead of trusting a self-presented token alone. `Txn-Token` binds `req_wl` to that attested workload. |
+| Session `Integrity`           | Proxy-only because MCP `Mcp-Session-Id` lives on stateful HTTP streams; on the mesh, per-run continuity is enforced via `Txn-Token` (`txn`) + RFC 9421 PoP + `Txn-Intent`.   |
+| Request `SCOPE` / `HOLD`      | Proxy-only today (`ext_authz` decides allow/deny and strips internal headers; credential injection and interactive parking run in `cmd/nullfield`).                          |
+| Response `Txn-Intent` minting | Handled inline by `cmd/nullfield` (`:9090`) or on Envoy's response path by `cmd/nullfield-extproc` (`:9193`) across buffered JSON and streaming SSE.                         |
 
 The gates that do run differ in two ways:
 

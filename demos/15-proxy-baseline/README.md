@@ -30,11 +30,11 @@ BUILD_IMAGES=true ./demos/15-proxy-baseline/test.sh
 
 ## What it asserts
 
-| Call | Expected |
-|---|---|
-| `echo` | reaches the upstream and returns its result |
-| `dangerous_tool` | refused by policy, JSON-RPC `-32000` |
-| `not_registered` | refused by the registry, JSON-RPC `-32003` |
+| Call             | Expected                                    |
+| ---------------- | ------------------------------------------- |
+| `echo`           | reaches the upstream and returns its result |
+| `dangerous_tool` | refused by policy, JSON-RPC `-32000`        |
+| `not_registered` | refused by the registry, JSON-RPC `-32003`  |
 
 The distinction between the last two matters. Both are refusals, and collapsing
 them would hide a registry that had stopped loading: every tool would look

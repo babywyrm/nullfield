@@ -20,7 +20,7 @@ nullfield is an explicit reverse proxy sidecar. Your MCP client talks to nullfie
                         ┌───────────────────────────────────────────┐
                         │  Pod                                      │
                         │                                           │
-  MCP Client ─────────────► :9090 nullfield ──► :8080 your-app      │
+  MCP Client ───────────┼──► :9090 nullfield ──► :8080 your-app     │
   (external or          │       │                                   │
    in-cluster)          │       ├── identity check                  │
                         │       ├── registry check                  │
@@ -274,13 +274,13 @@ spec:
 
 ### Policy design principles
 
-| Principle | Implementation |
-|---|---|
-| Default deny | Last rule is always `DENY *` |
-| Least privilege | Only ALLOW the specific tools each workload needs |
-| Identity required | Set `requireIdentity: true` on every ALLOW rule |
-| Rate limits per tool | Write tools get lower limits than read tools |
-| Circuit breaker per session | Prevent runaway agent loops |
+| Principle                   | Implementation                                    |
+| --------------------------- | ------------------------------------------------- |
+| Default deny                | Last rule is always `DENY *`                      |
+| Least privilege             | Only ALLOW the specific tools each workload needs |
+| Identity required           | Set `requireIdentity: true` on every ALLOW rule   |
+| Rate limits per tool        | Write tools get lower limits than read tools      |
+| Circuit breaker per session | Prevent runaway agent loops                       |
 
 ---
 
@@ -478,19 +478,19 @@ Omit `NULLFIELD_CONTROLLER_ADDR` (or leave it empty). The sidecar operates in st
 
 ## 10. What's Next (Roadmap)
 
-| Phase | Feature | Status |
-|---|---|---|
-| ~~v0.1~~ | ~~Policy from file, tool registry, circuit breaker~~ | Done |
-| ~~v0.2~~ | ~~JWKS identity validation, when-conditions, integrity checks~~ | Done |
-| ~~v0.2~~ | ~~Prometheus metrics, velocity detection, demos~~ | Done |
-| ~~v0.3~~ | ~~Arbiter model: BUDGET + HOLD actions~~ | Done |
-| ~~v0.4~~ | ~~SCOPE action: request/response modification~~ | Done |
-| ~~v0.5~~ | ~~OTLP export, sequence detection, claims drift, observability stack~~ | Done |
-| ~~v0.6~~ | ~~Controller pod, universal Helm chart, per-target config~~ | Done |
-| ~~v0.7~~ | ~~Mutating admission webhook (automatic sidecar injection)~~ | Done |
-| ~~v0.7~~ | ~~Credential injection from Vault, gateway mode (multi-upstream policy routing)~~ | Done |
-| ~~v0.8~~ | ~~CRD controller (native K8s resources), CRD→ConfigMap sync~~ | Done |
-| ~~v0.9~~ | ~~Response inspection, tool lifecycle/rug-pull detection, cost attribution, 139-tool camazotz sync~~ | Done |
-| v1.0 | Transparent proxy, ext_authz gRPC mode, production hardening | Planned |
+| Phase    | Feature                                                                                              | Status  |
+| -------- | ---------------------------------------------------------------------------------------------------- | ------- |
+| ~~v0.1~~ | ~~Policy from file, tool registry, circuit breaker~~                                                 | Done    |
+| ~~v0.2~~ | ~~JWKS identity validation, when-conditions, integrity checks~~                                      | Done    |
+| ~~v0.2~~ | ~~Prometheus metrics, velocity detection, demos~~                                                    | Done    |
+| ~~v0.3~~ | ~~Arbiter model: BUDGET + HOLD actions~~                                                             | Done    |
+| ~~v0.4~~ | ~~SCOPE action: request/response modification~~                                                      | Done    |
+| ~~v0.5~~ | ~~OTLP export, sequence detection, claims drift, observability stack~~                               | Done    |
+| ~~v0.6~~ | ~~Controller pod, universal Helm chart, per-target config~~                                          | Done    |
+| ~~v0.7~~ | ~~Mutating admission webhook (automatic sidecar injection)~~                                         | Done    |
+| ~~v0.7~~ | ~~Credential injection from Vault, gateway mode (multi-upstream policy routing)~~                    | Done    |
+| ~~v0.8~~ | ~~CRD controller (native K8s resources), CRD→ConfigMap sync~~                                        | Done    |
+| ~~v0.9~~ | ~~Response inspection, tool lifecycle/rug-pull detection, cost attribution, 139-tool camazotz sync~~ | Done    |
+| v1.0     | Transparent proxy, ext_authz gRPC mode, production hardening                                         | Planned |
 
 The mutating webhook (v0.7, shipped) eliminates most of this manual work — teams label their namespace or deployment and nullfield gets injected automatically, similar to Istio sidecar injection.

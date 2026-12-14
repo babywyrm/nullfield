@@ -131,10 +131,10 @@ alternative rule backend.
 **One artifact is currently doing two jobs, which is why heterogeneous
 credential paths make attribution impossible.**
 
-| Question | Answered by | Today |
-|---|---|---|
-| Will the upstream accept this call? | The **credential** | Bot token, OBO token, stored OAuth — varies per integration |
-| Who authorized this, via what delegation, for what declared purpose? | The **authority** | Not represented at all |
+| Question                                                             | Answered by        | Today                                                       |
+| -------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------- |
+| Will the upstream accept this call?                                  | The **credential** | Bot token, OBO token, stored OAuth — varies per integration |
+| Who authorized this, via what delegation, for what declared purpose? | The **authority**  | Not represented at all                                      |
 
 Because these are the same object today, whatever the credential says is the
 whole of what is known. A shared bot token erases the user. A user-derived
@@ -172,10 +172,10 @@ problems was that nullfield was a JSON-RPC proxy, so only MCP fit through it.
 `kubectl` is an HTTPS client to the apiserver; so are `gh`, `aws`, and every
 SaaS SDK. The mesh already sees all of it.
 
-| Point | Covers | Mechanism |
-|---|---|---|
-| Waypoint | MCP JSON-RPC, Kubernetes API, GitHub, Slack, Atlassian, Grafana, PagerDuty | `ext_authz` gRPC (decisions), `ext_proc` (mutation) |
-| AI Gateway | Model-proposed tool calls, before a framework dispatches them | `ext_authz` / `ext_proc` on `aigw` |
+| Point      | Covers                                                                     | Mechanism                                           |
+| ---------- | -------------------------------------------------------------------------- | --------------------------------------------------- |
+| Waypoint   | MCP JSON-RPC, Kubernetes API, GitHub, Slack, Atlassian, Grafana, PagerDuty | `ext_authz` gRPC (decisions), `ext_proc` (mutation) |
+| AI Gateway | Model-proposed tool calls, before a framework dispatches them              | `ext_authz` / `ext_proc` on `aigw`                  |
 
 Both points are network-level, which is what makes them non-cooperative. Work
 that never touches the network is addressed by neither, and is a stated non-goal
@@ -216,11 +216,11 @@ This is an adapter, not a rewrite.
 
 ### Identity: three facts, never conflated
 
-| Fact | Question | Source | Forgeable by the agent |
-|---|---|---|---|
-| Workload identity | Who is running? | SPIFFE ID from mesh mTLS (`source.principal`) | No |
-| Authority | On whose behalf? | Signed grant: initiating principal + `act` chain | Only by substitution (see below) |
-| Credential | What will the upstream accept? | Unchanged, heterogeneous | Not our concern |
+| Fact              | Question                       | Source                                           | Forgeable by the agent           |
+| ----------------- | ------------------------------ | ------------------------------------------------ | -------------------------------- |
+| Workload identity | Who is running?                | SPIFFE ID from mesh mTLS (`source.principal`)    | No                               |
+| Authority         | On whose behalf?               | Signed grant: initiating principal + `act` chain | Only by substitution (see below) |
+| Credential        | What will the upstream accept? | Unchanged, heterogeneous                         | Not our concern                  |
 
 Authorization is decided on the first two. A shared bot token therefore stops
 functioning as a laundering mechanism: the call is permitted only if the grant
@@ -300,13 +300,13 @@ than the peer certificate. Someone hit this before and worked around it.
 Probing every source reachable from a Lua filter on that same filter chain,
 against live traffic, gave an unambiguous answer:
 
-| Source | Result |
-|---|---|
-| `downstreamSslConnection()` | nil — there is no TLS object at all |
-| `downstreamSslConnection():uriSanPeerCertificate()` | unreachable, per the above |
-| `filterState():get("io.istio.peer_principal")` | **the SPIFFE ID** |
-| `dynamicMetadata():get("istio_authn")` | nil |
-| `connection():ssl()` | nil |
+| Source                                              | Result                              |
+| --------------------------------------------------- | ----------------------------------- |
+| `downstreamSslConnection()`                         | nil — there is no TLS object at all |
+| `downstreamSslConnection():uriSanPeerCertificate()` | unreachable, per the above          |
+| `filterState():get("io.istio.peer_principal")`      | **the SPIFFE ID**                   |
+| `dynamicMetadata():get("istio_authn")`              | nil                                 |
+| `connection():ssl()`                                | nil                                 |
 
 The waypoint terminates HBONE upstream of the listener that runs `ext_authz`, so
 the inner stream carries no certificate of its own. Istio publishes the
@@ -353,12 +353,12 @@ this design set out to replace.
 Workload identity must not be hardcoded to SPIFFE. It is established by a
 `WorkloadAttester`, and the provenance record names which attester answered:
 
-| Attester | Source | Available |
-|---|---|---|
-| `mesh-spiffe` | `source.principal` from mesh mTLS | Now, both lab clusters |
-| `aws-pod-identity` | IRSA / EKS Pod Identity → IAM role | EKS only |
-| `k8s-serviceaccount` | `TokenReview` on a projected SA token | Any cluster; weaker |
-| `none` | No attestation available | Proxy mode, off-cluster agents |
+| Attester             | Source                                | Available                      |
+| -------------------- | ------------------------------------- | ------------------------------ |
+| `mesh-spiffe`        | `source.principal` from mesh mTLS     | Now, both lab clusters         |
+| `aws-pod-identity`   | IRSA / EKS Pod Identity → IAM role    | EKS only                       |
+| `k8s-serviceaccount` | `TokenReview` on a projected SA token | Any cluster; weaker            |
+| `none`               | No attestation available              | Proxy mode, off-cluster agents |
 
 This is an interface decision to make now rather than a later refactor, because
 every decision path and every provenance record depends on it. AWS support is
@@ -374,12 +374,12 @@ to resolve to the same workload is a stronger guarantee than either alone.
 Not all attribution is equally trustworthy, and pretending otherwise is worse
 than recording the difference. Every decision carries an assurance level:
 
-| Level | Conditions |
-|---|---|
+| Level    | Conditions                                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `STRONG` | Attested workload identity — corroborated where two attesters exist — dedicated workload per session, grant bound to both |
-| `MEDIUM` | Attested workload identity, grant bound to workload, shared worker serving multiple principals |
-| `WEAK` | No attestation available (external CI, laptop, FaaS, Fargate); token-based identity via proxy mode |
-| `NONE` | Unbound workload, or no grant presented |
+| `MEDIUM` | Attested workload identity, grant bound to workload, shared worker serving multiple principals                            |
+| `WEAK`   | No attestation available (external CI, laptop, FaaS, Fargate); token-based identity via proxy mode                        |
+| `NONE`   | Unbound workload, or no grant presented                                                                                   |
 
 This absorbs agents running outside the cluster instead of excluding them, and
 it makes "who authorized this" a claim with a confidence rather than one
@@ -390,8 +390,8 @@ therefore reach none of them, and forcing its decisions into `MEDIUM` would
 claim a grant binding that does not exist. Phase 1 emits a fifth, transitional
 level instead:
 
-| Level | Conditions |
-|---|---|
+| Level      | Conditions                                                        |
+| ---------- | ----------------------------------------------------------------- |
 | `ATTESTED` | Attested workload identity, no grant mechanism yet (phase 1 only) |
 
 `ATTESTED` is retired when phase 2 lands: with grants available, an attested
@@ -418,12 +418,12 @@ occurred. Shadow reports must label these rather than imply equivalence.
 
 Coverage must not block on the least mature integration.
 
-| Tier | Meaning | Cost |
-|---|---|---|
-| **T0 — Seen** | Mediated and attributed; host-level only, no semantics | Free once the waypoint exists |
-| **T1 — Parsed** | Method and path map to an operation, so `DELETE /repos/{o}/{r}` is known-destructive | Per-integration parser |
-| **T2 — Contracted** | Operations *and resources* map to the flow's declared capability set | Per-integration, expensive — see residual risk |
-| **T3 — Brokered** | nullfield injects the credential; the agent holds nothing | Per-integration credential support |
+| Tier                | Meaning                                                                              | Cost                                           |
+| ------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| **T0 — Seen**       | Mediated and attributed; host-level only, no semantics                               | Free once the waypoint exists                  |
+| **T1 — Parsed**     | Method and path map to an operation, so `DELETE /repos/{o}/{r}` is known-destructive | Per-integration parser                         |
+| **T2 — Contracted** | Operations *and resources* map to the flow's declared capability set                 | Per-integration, expensive — see residual risk |
+| **T3 — Brokered**   | nullfield injects the credential; the agent holds nothing                            | Per-integration credential support             |
 
 Every target starts at T0 on the day its waypoint exists. GitHub can be at T2
 while Grafana is at T0, and the provenance graph is coherent across both.
@@ -586,14 +586,14 @@ This document is an architecture spec, not a single implementation unit. Each
 phase is independently useful, independently shippable, and gets its own
 implementation plan.
 
-| Phase | Delivers | Gate to next |
-|---|---|---|
+| Phase | Delivers                                                                                                      | Gate to next                                                                           |
+| ----- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | **0** | Deploy nullfield **as it exists today** — proxy mode, sidecar — against non-ambient camazotz on `system76-pc` | Helm chart and manifests verified against a live cluster; regression baseline captured |
-| **1** | `pkg/extauthz` + SPIFFE identity + provenance records, observe-only, deployed beside OPA | Decisions recorded for real traffic with correct workload identity |
-| **2** | Grants, contract binding, assurance levels, shadow counterfactuals | Shadow diff answers "what would enforcement break" |
-| **3** | External egress: `ServiceEntry` + egress waypoint for one T1 integration (GitHub) | A non-MCP call mediated end to end |
-| **4** | AI Gateway interception of model-proposed tool calls | A dangerous proposed call denied pre-dispatch |
-| **5** | Selective enforcement per binding; upgrade-class denial | — |
+| **1** | `pkg/extauthz` + SPIFFE identity + provenance records, observe-only, deployed beside OPA                      | Decisions recorded for real traffic with correct workload identity                     |
+| **2** | Grants, contract binding, assurance levels, shadow counterfactuals                                            | Shadow diff answers "what would enforcement break"                                     |
+| **3** | External egress: `ServiceEntry` + egress waypoint for one T1 integration (GitHub)                             | A non-MCP call mediated end to end                                                     |
+| **4** | AI Gateway interception of model-proposed tool calls                                                          | A dangerous proposed call denied pre-dispatch                                          |
+| **5** | Selective enforcement per binding; upgrade-class denial                                                       | —                                                                                      |
 
 Phase 0 exists because building the new front door first and *then* discovering
 the existing deployment path had rotted is the expensive order to find out.
@@ -615,12 +615,12 @@ identical `envoyExtAuthzGrpc` provider already configured. Phase 1 therefore
 requires no new mesh infrastructure on either — nullfield registers as a second
 provider beside OPA.
 
-| | `bb` | `system76-pc` (NUC) |
-|---|---|---|
-| Ambient namespaces | `camazotz`, `zerotrust` | `zerotrust` |
-| camazotz | ambient-enrolled | **not** enrolled |
-| Also present | Envoy AI Gateway, Gatekeeper | Teleport, cert-manager, kubegoat, dvmcp |
-| Role | Mesh path; phase 4 AI-gateway work | Phase 0 proxy-mode baseline; Teleport reality check |
+|                    | `bb`                               | `system76-pc` (NUC)                                 |
+| ------------------ | ---------------------------------- | --------------------------------------------------- |
+| Ambient namespaces | `camazotz`, `zerotrust`            | `zerotrust`                                         |
+| camazotz           | ambient-enrolled                   | **not** enrolled                                    |
+| Also present       | Envoy AI Gateway, Gatekeeper       | Teleport, cert-manager, kubegoat, dvmcp             |
+| Role               | Mesh path; phase 4 AI-gateway work | Phase 0 proxy-mode baseline; Teleport reality check |
 
 The asymmetry is deliberate and worth preserving. The NUC's non-ambient camazotz
 provides a proxy-mode regression baseline in the same lab, which is what makes

@@ -97,11 +97,11 @@ block:
 
 Tier describes infrastructure, and nothing else.
 
-| Tier | `requires` | Meaning | CI |
-|---|---|---|---|
-| 1 | `compose` or `none` | Docker Compose, or just the built binary. Hermetic: no cluster, no external service, no credentials, no network beyond localhost | Runs on every push |
-| 2 | `kubernetes` | Needs a cluster. Run on brainbox with one command | Not gated |
-| 3 | `mesh` | Needs Istio ambient. Run on brainbox | Not gated |
+| Tier | `requires`          | Meaning                                                                                                                          | CI                 |
+| ---- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| 1    | `compose` or `none` | Docker Compose, or just the built binary. Hermetic: no cluster, no external service, no credentials, no network beyond localhost | Runs on every push |
+| 2    | `kubernetes`        | Needs a cluster. Run on brainbox with one command                                                                                | Not gated          |
+| 3    | `mesh`              | Needs Istio ambient. Run on brainbox                                                                                             | Not gated          |
 
 A demo may opt out of CI with `# ci: no` while remaining tier 1. This exists
 for the Zitadel variant of demo 17: it needs only Compose, so calling it tier 2
@@ -194,27 +194,27 @@ the index again.
 
 ## Disposition of the existing sixteen
 
-| # | Demo | Disposition |
-|---|---|---|
-| 01 | basic-tool-filtering | Rework off camazotz onto the echo server. Becomes the home for the circuit breaker, which nothing currently exercises |
-| 02 | jwt-identity-tracking | Rework self-contained with a local JWKS. Its token minter is reused by demo 17 |
-| 03 | anomaly-detection | Rework self-contained; builds on 02's minter |
-| 04 | sidecar-compose | **Retire.** Quickstart Part 1 is this demo now |
-| 05 | sidecar-kubernetes | **Retire.** Duplicated by demo 15 plus the implementation guide |
-| 06 | hold-action | Fix the `-v` mount breakage, add `test.sh` |
-| 07 | budget-action | Fix the `-v` mount breakage, add `test.sh` |
-| 08 | scope-action | Fix the `-v` mount breakage, add `test.sh` |
-| 09 | controller-mode | Add `test.sh`; its compose stack already works |
-| 10 | crd-policy | Add `test-k8s.sh` (tier 2); correct 30s to 10s |
-| 11 | hot-reload | **Retire.** Quickstart step 5 is this demo now |
-| 12 | response-inspection | Rework from prose into a tier-1 demo |
-| 13 | agentic-flow-local | Keep; add header |
-| 14 | agentic-flow-kubernetes | Keep; add header |
-| 15 | proxy-baseline | Keep; add header |
-| 16 | mesh-arbiter | Keep; add header |
-| 17 | obo-delegation | **New** |
-| 18 | credential-brokering | **New** |
-| 19 | confused-deputy | **New** |
+| #   | Demo                    | Disposition                                                                                                           |
+| --- | ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| 01  | basic-tool-filtering    | Rework off camazotz onto the echo server. Becomes the home for the circuit breaker, which nothing currently exercises |
+| 02  | jwt-identity-tracking   | Rework self-contained with a local JWKS. Its token minter is reused by demo 17                                        |
+| 03  | anomaly-detection       | Rework self-contained; builds on 02's minter                                                                          |
+| 04  | sidecar-compose         | **Retire.** Quickstart Part 1 is this demo now                                                                        |
+| 05  | sidecar-kubernetes      | **Retire.** Duplicated by demo 15 plus the implementation guide                                                       |
+| 06  | hold-action             | Fix the `-v` mount breakage, add `test.sh`                                                                            |
+| 07  | budget-action           | Fix the `-v` mount breakage, add `test.sh`                                                                            |
+| 08  | scope-action            | Fix the `-v` mount breakage, add `test.sh`                                                                            |
+| 09  | controller-mode         | Add `test.sh`; its compose stack already works                                                                        |
+| 10  | crd-policy              | Add `test-k8s.sh` (tier 2); correct 30s to 10s                                                                        |
+| 11  | hot-reload              | **Retire.** Quickstart step 5 is this demo now                                                                        |
+| 12  | response-inspection     | Rework from prose into a tier-1 demo                                                                                  |
+| 13  | agentic-flow-local      | Keep; add header                                                                                                      |
+| 14  | agentic-flow-kubernetes | Keep; add header                                                                                                      |
+| 15  | proxy-baseline          | Keep; add header                                                                                                      |
+| 16  | mesh-arbiter            | Keep; add header                                                                                                      |
+| 17  | obo-delegation          | **New**                                                                                                               |
+| 18  | credential-brokering    | **New**                                                                                                               |
+| 19  | confused-deputy         | **New**                                                                                                               |
 
 Sixteen live demos, every one with an assertion script. Twelve are tier 1 and
 gated on every push (01, 02, 03, 06, 07, 08, 09, 12, 13, 17, 18, 19); three are

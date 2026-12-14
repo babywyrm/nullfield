@@ -30,10 +30,10 @@ Inspection is not something the proxy always does. A rule asks for it:
     onFinding: DENY
 ```
 
-| `onFinding` | What the caller gets |
-|---|---|
-| `REDACT` | The response, with each match replaced by `[REDACTED]` |
-| `DENY` | Nothing. `-32007`, and the response is discarded |
+| `onFinding` | What the caller gets                                   |
+| ----------- | ------------------------------------------------------ |
+| `REDACT`    | The response, with each match replaced by `[REDACTED]` |
+| `DENY`      | Nothing. `-32007`, and the response is discarded       |
 
 `REDACT` is surgical — the caller still gets a usable answer minus the part
 that should not have been there. `DENY` is the right call when a partial
@@ -47,12 +47,12 @@ same content untouched. That control is what makes the rest mean anything.
 
 Four categories, all pattern-based:
 
-| Category | Catches | Severity |
-|---|---|---|
-| Credentials | private key headers, `password=`/`api_key:` assignments, `sk-…` keys, bearer tokens, cloud credential assignments | CRITICAL/HIGH |
-| PII | US SSNs, email addresses, card-shaped numbers | HIGH/MEDIUM |
-| Prompt leaks | system prompt fragments, "never disclose", "respond only with" | HIGH/MEDIUM |
-| Internal paths | `/var/run/secrets/kubernetes`, `/etc/shadow`, `*.svc.cluster.local`, `IP:port` | HIGH/MEDIUM |
+| Category       | Catches                                                                                                           | Severity      |
+| -------------- | ----------------------------------------------------------------------------------------------------------------- | ------------- |
+| Credentials    | private key headers, `password=`/`api_key:` assignments, `sk-…` keys, bearer tokens, cloud credential assignments | CRITICAL/HIGH |
+| PII            | US SSNs, email addresses, card-shaped numbers                                                                     | HIGH/MEDIUM   |
+| Prompt leaks   | system prompt fragments, "never disclose", "respond only with"                                                    | HIGH/MEDIUM   |
+| Internal paths | `/var/run/secrets/kubernetes`, `/etc/shadow`, `*.svc.cluster.local`, `IP:port`                                    | HIGH/MEDIUM   |
 
 These are regexes, not a classifier. They catch shapes, so they will miss a
 secret that does not look like one and will fire on a support ticket that

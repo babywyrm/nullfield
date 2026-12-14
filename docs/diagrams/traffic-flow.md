@@ -12,10 +12,10 @@ profile in depth.
 ## Local Development (binary or Docker Compose)
 
 ```text
-MCP Client (Cursor, Claude, curl)
-    │
-    │  POST http://localhost:9090/mcp
-    ▼
+  MCP Client (Cursor, Claude, curl)
+          │
+          │  POST http://localhost:9090/mcp
+          ▼
 ┌────────────────────┐
 │  nullfield :9090   │
 │  (proxy)           │
@@ -61,21 +61,21 @@ MCP Client (Cursor, Claude, curl)
 ## Kubernetes — Istio
 
 ```text
-┌─────────────────────────────────────────────────────────────┐
-│  Pod                                                        │
-│                                                             │
-│  Service ──► Envoy ──► nullfield :9090 ──► App :8080        │
-│                 │            │                               │
-│                 │ mTLS       ├─ identity                     │
-│                 │ AuthzPol   ├─ registry                     │
-│                 │ metrics    ├─ policy                       │
+┌───────────────────────────────────────────────────────────────┐
+│  Pod                                                          │
+│                                                               │
+│  Service ──► Envoy ──► nullfield :9090 ──► App :8080          │
+│                 │            │                                │
+│                 │ mTLS       ├─ identity                      │
+│                 │ AuthzPol   ├─ registry                      │
+│                 │ metrics    ├─ policy                        │
 │                 │            ├─ circuit breaker               │
 │                 │            └─ audit                         │
 │                 │                                             │
 │                 │   :9091 admin ◄── kubelet (bypasses Envoy)  │
-└─────────────────────────────────────────────────────────────┘
+└───────────────────────────────────────────────────────────────┘
 
-Envoy handles:  mTLS, AuthorizationPolicy, traffic metrics, retries
+Envoy handles:     mTLS, AuthorizationPolicy, traffic metrics, retries
 nullfield handles: MCP tool enforcement, policy, registry, audit
 ```
 
@@ -84,10 +84,10 @@ nullfield handles: MCP tool enforcement, policy, registry, audit
 ## Kubernetes — Linkerd
 
 ```text
-┌─────────────────────────────────────────────────────────────────┐
-│  Pod                                                            │
-│                                                                 │
-│  Service ──► linkerd-proxy ──► nullfield :9090 ──► App :8080    │
+┌──────────────────────────────────────────────────────────────────┐
+│  Pod                                                             │
+│                                                                  │
+│  Service ──► linkerd-proxy ──► nullfield :9090 ──► App :8080     │
 │                    │                 │                           │
 │                    │ mTLS            ├─ identity                 │
 │                    │ Server/AuthZ    ├─ registry                 │
@@ -95,7 +95,7 @@ nullfield handles: MCP tool enforcement, policy, registry, audit
 │                    │                 └─ audit                    │
 │                    │                                             │
 │                    │   :9091 admin ◄── kubelet (skip-inbound)    │
-└─────────────────────────────────────────────────────────────────┘
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -140,13 +140,13 @@ flowchart TB
   Ctrl["nullfield-controller :9092<br/>PostureSync + CRD Watcher"]
   Up["LLM Gateway or MCP Server"]
 
-  Client -->|HBONE mTLS| ZT --> WP
-  WP <-->|gRPC CheckRequest| EA
-  WP <-->|gRPC ResponseBody / SSE| EP
-  WP -->|plain HTTP after allow| Up
-  Client -.->|syscalls / kprobes| Tet
-  Tet -->|ReportTaint| Ctrl
-  Ctrl -->|WatchTaints mirror| EA
+  Client -->|"HBONE mTLS"| ZT --> WP
+  WP <-->|"gRPC CheckRequest"| EA
+  WP <-->|"gRPC ResponseBody / SSE"| EP
+  WP -->|"plain HTTP after allow"| Up
+  Client -.->|"syscalls / kprobes"| Tet
+  Tet -->|"ReportTaint"| Ctrl
+  Ctrl -->|"WatchTaints mirror"| EA
 ```
 
 What each layer handles:
@@ -182,7 +182,7 @@ flowchart LR
   MCPProxy["nullfield :9090 (MCP Front Door)<br/>Verifies PoP + GateIntent (JCS)<br/>Applies HOLD · SCOPE · BUDGET"]
   MCP["MCP Tool Server :8080"]
 
-  Agent -->|POST /v1/chat/completions| InfProxy -->|clean HTTP| LLM
-  LLM -->|tool_calls| InfProxy -->|Txn-Intent receipt| Agent
-  Agent -->|POST /mcp + Txn-Intent| MCPProxy -->|scoped secret injected| MCP
+  Agent -->|"POST /v1/chat/completions"| InfProxy -->|"clean HTTP"| LLM
+  LLM -->|"tool_calls"| InfProxy -->|"Txn-Intent receipt"| Agent
+  Agent -->|"POST /mcp + Txn-Intent"| MCPProxy -->|"scoped secret injected"| MCP
 ```
