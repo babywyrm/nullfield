@@ -379,9 +379,10 @@ func (v *Verifier) Verify(p CheckParams) (*Intent, *gates.Refusal) {
 	txn, _ := id.Claims["txn"].(string)
 	model, _ := id.Claims["model"].(string)
 
-	// Bind req_wl whenever the token stamps one or the caller was attested.
-	if reqWL != "" {
-		if p.CallerPrincipal == "" || (p.CallerPrincipal != reqWL && !identity.MayPresent(v.delegates, p.CallerPrincipal, reqWL)) {
+	// Bind req_wl symmetrically whenever either the token stamps one or the
+	// caller has an authenticated/attested identity.
+	if reqWL != "" || p.CallerPrincipal != "" {
+		if reqWL == "" || p.CallerPrincipal == "" || (p.CallerPrincipal != reqWL && !identity.MayPresent(v.delegates, p.CallerPrincipal, reqWL)) {
 			return nil, &gates.Refusal{
 				Gate:        GateIntent,
 				ReasonClass: ReasonIntentUnbound,
@@ -389,7 +390,7 @@ func (v *Verifier) Verify(p CheckParams) (*Intent, *gates.Refusal) {
 			}
 		}
 	}
-	if p.RunID != "" && txn != p.RunID {
+	if txn != p.RunID {
 		return nil, &gates.Refusal{
 			Gate:        GateIntent,
 			ReasonClass: ReasonIntentUnbound,

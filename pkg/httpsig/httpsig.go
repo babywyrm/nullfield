@@ -129,14 +129,21 @@ func ContentDigestSHA256(body []byte) string {
 // Verify validates Content-Digest and Signature on req, returning nil on success
 // or a *gates.Refusal naming GateHTTPSig and the exact reason class on failure.
 func (v *Verifier) Verify(req Request) *gates.Refusal {
+	_, ref := v.VerifyWithThumbprint(req)
+	return ref
+}
+
+// VerifyWithThumbprint validates Content-Digest and Signature on req and also
+// returns the RFC 7638 JWK thumbprint of the verified signing key.
+func (v *Verifier) VerifyWithThumbprint(req Request) (string, *gates.Refusal) {
 	if r := verifyContentDigest(req.Headers.Get(HeaderContentDigest), req.Body); r != nil {
-		return r
+		return "", r
 	}
 
 	sigInputRaw := strings.TrimSpace(req.Headers.Get(HeaderSignatureInput))
 	sigRaw := strings.TrimSpace(req.Headers.Get(HeaderSignature))
 	if sigInputRaw == "" || sigRaw == "" {
-		return &gates.Refusal{
+		return "", &gates.Refusal{
 			Gate:        GateHTTPSig,
 			ReasonClass: ReasonSignatureMissing,
 			Reason:      "missing Signature-Input or Signature header",
@@ -145,52 +152,52 @@ func (v *Verifier) Verify(req Request) *gates.Refusal {
 
 	label, rawParams, components, params, err := parseSignatureInput(sigInputRaw)
 	if err != nil {
-		return invalidSig(err.Error())
+		return "", invalidSig(err.Error())
 	}
 	sigBytes, err := parseSignatureBytes(sigRaw, label)
 	if err != nil {
-		return invalidSig(err.Error())
+		return "", invalidSig(err.Error())
 	}
 
 	// Verify required covered components.
 	seen := make(map[string]bool, len(components))
 	for _, c := range components {
 		if seen[c] {
-			return invalidSig(fmt.Sprintf("duplicate covered component %q", c))
+			return "", invalidSig(fmt.Sprintf("duplicate covered component %q", c))
 		}
 		seen[c] = true
 	}
 	for _, reqComp := range []string{"@method", "@path", "content-digest"} {
 		if !seen[reqComp] {
-			return invalidSig(fmt.Sprintf("Signature-Input must cover %q", reqComp))
+			return "", invalidSig(fmt.Sprintf("Signature-Input must cover %q", reqComp))
 		}
 	}
 	if strings.TrimSpace(req.Headers.Get(identity.RunTokenHeader)) != "" && !seen["txn-token"] {
-		return invalidSig(`Signature-Input must cover "txn-token" when Txn-Token is present`)
+		return "", invalidSig(`Signature-Input must cover "txn-token" when Txn-Token is present`)
 	}
 
 	createdUnix := params.created
 	if !params.hasCreated {
-		return invalidSig("Signature-Input missing created parameter")
+		return "", invalidSig("Signature-Input missing created parameter")
 	}
 	now := v.now()
 	createdAt := time.Unix(createdUnix, 0)
 	if createdAt.After(now.Add(v.clockSkew)) {
-		return &gates.Refusal{
+		return "", &gates.Refusal{
 			Gate:        GateHTTPSig,
 			ReasonClass: ReasonSignatureExpired,
 			Reason:      "http signature created timestamp is in the future",
 		}
 	}
 	if now.Sub(createdAt) > v.maxAge+v.clockSkew {
-		return &gates.Refusal{
+		return "", &gates.Refusal{
 			Gate:        GateHTTPSig,
 			ReasonClass: ReasonSignatureExpired,
 			Reason:      fmt.Sprintf("http signature age exceeds maxAge %s", v.maxAge),
 		}
 	}
 	if params.hasExpires && now.After(time.Unix(params.expires, 0).Add(v.clockSkew)) {
-		return &gates.Refusal{
+		return "", &gates.Refusal{
 			Gate:        GateHTTPSig,
 			ReasonClass: ReasonSignatureExpired,
 			Reason:      "http signature expires timestamp has passed",
@@ -198,54 +205,54 @@ func (v *Verifier) Verify(req Request) *gates.Refusal {
 	}
 
 	if params.keyID == "" {
-		return invalidSig("Signature-Input missing keyid parameter")
+		return "", invalidSig("Signature-Input missing keyid parameter")
 	}
 	if v.keys == nil {
-		return invalidSig("no key resolver configured")
+		return "", invalidSig("no key resolver configured")
 	}
 	pub, err := v.keys.LookupPublicKey(params.keyID)
 	if err != nil {
-		return invalidSig(fmt.Sprintf("resolve keyid %q: %v", params.keyID, err))
+		return "", invalidSig(fmt.Sprintf("resolve keyid %q: %v", params.keyID, err))
 	}
 
 	keyAlg, err := algForPublicKey(pub)
 	if err != nil {
-		return invalidSig(err.Error())
+		return "", invalidSig(err.Error())
 	}
 	if params.alg != "" && !strings.EqualFold(params.alg, keyAlg) {
-		return invalidSig(fmt.Sprintf("alg parameter %q does not match key algorithm %q", params.alg, keyAlg))
+		return "", invalidSig(fmt.Sprintf("alg parameter %q does not match key algorithm %q", params.alg, keyAlg))
 	}
 	if !v.allowed[keyAlg] {
-		return invalidSig(fmt.Sprintf("algorithm %q is not allowed by policy", keyAlg))
+		return "", invalidSig(fmt.Sprintf("algorithm %q is not allowed by policy", keyAlg))
 	}
 
+	gotJKT, err := identity.JWKThumbprint(pub)
+	if err != nil {
+		return "", invalidSig(err.Error())
+	}
 	if req.ExpectedJKT != "" {
-		gotJKT, err := identity.JWKThumbprint(pub)
-		if err != nil {
-			return invalidSig(err.Error())
-		}
 		if subtle.ConstantTimeCompare([]byte(gotJKT), []byte(req.ExpectedJKT)) != 1 {
-			return invalidSig("signing key thumbprint does not match Txn-Token cnf.jkt")
+			return "", invalidSig("signing key thumbprint does not match Txn-Token cnf.jkt")
 		}
 	}
 
 	base, err := buildSignatureBase(req, components, rawParams)
 	if err != nil {
-		return invalidSig(err.Error())
+		return "", invalidSig(err.Error())
 	}
 	if err := verifyCryptographicSig(pub, keyAlg, base, sigBytes); err != nil {
-		return invalidSig(err.Error())
+		return "", invalidSig(err.Error())
 	}
 
 	// Record nonce only after signature verifies so unauthenticated callers
 	// cannot exhaust or pre-poison the replay cache.
 	if params.nonce != "" {
 		if !v.recordNonce(params.keyID+":"+params.nonce, now) {
-			return invalidSig("http signature nonce replayed")
+			return "", invalidSig("http signature nonce replayed")
 		}
 	}
 
-	return nil
+	return gotJKT, nil
 }
 
 func (v *Verifier) recordNonce(key string, now time.Time) bool {

@@ -2,9 +2,14 @@ package proxy
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,8 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+
 	v1alpha1 "github.com/babywyrm/nullfield/api/v1alpha1"
 	"github.com/babywyrm/nullfield/pkg/audit"
+	"github.com/babywyrm/nullfield/pkg/httpsig"
 	"github.com/babywyrm/nullfield/pkg/identity"
 	"github.com/babywyrm/nullfield/pkg/intent"
 	"github.com/babywyrm/nullfield/pkg/policy"
@@ -175,5 +183,149 @@ func TestStandaloneProxyMintsAndVerifiesTxnIntentForJSONAndSSEWithoutEnvoy(t *te
 	}
 	if okSSE := callMCP("agent-alpha", sseFrame.TxnIntent, "sse-ok"); okSSE.Error != nil {
 		t.Fatalf("SSE-minted Txn-Intent failed MCP verification: %+v", okSSE.Error)
+	}
+
+	// 4. Real MCP Streamable HTTP clients attach `Mcp-Session-Id` on /mcp (never on /v1/chat/completions).
+	reqJSON2, _ := http.NewRequest(http.MethodPost, llmProxy.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"qwen3:4b","stream":false,"messages":[{"role":"user","content":"go"}]}`))
+	reqJSON2.Header.Set("Authorization", "Bearer agent-alpha")
+	respJSON2, err := http.DefaultClient.Do(reqJSON2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respJSON2.Body.Close()
+	sessIntent := respJSON2.Header.Get(intent.HeaderIntent)
+
+	mcpSessionReq, _ := http.NewRequest(http.MethodPost, mcpProxy.URL+"/mcp",
+		strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"echo","arguments":{"msg":"json-ok"}}}`))
+	mcpSessionReq.Header.Set("Authorization", "Bearer agent-alpha")
+	mcpSessionReq.Header.Set("Mcp-Session-Id", "mcp-streamable-session-42")
+	mcpSessionReq.Header.Set(intent.HeaderIntent, sessIntent)
+	mcpSessionResp, err := http.DefaultClient.Do(mcpSessionReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mcpSessionOut JSONRPCResponse
+	_ = json.NewDecoder(mcpSessionResp.Body).Decode(&mcpSessionOut)
+	_ = mcpSessionResp.Body.Close()
+	if mcpSessionOut.Error != nil {
+		t.Fatalf("MCP call with Mcp-Session-Id failed Txn-Intent verification: %+v", mcpSessionOut.Error)
+	}
+
+	// 5. Oversized (> 1 MiB) request body fails closed with HTTP 413 instead of truncating.
+	oversized := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"pad":"` + strings.Repeat("x", (1<<20)+128) + `"}}}`
+	bigReq, _ := http.NewRequest(http.MethodPost, mcpProxy.URL+"/mcp", strings.NewReader(oversized))
+	bigReq.Header.Set("Authorization", "Bearer agent-alpha")
+	bigResp, err := http.DefaultClient.Do(bigReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = bigResp.Body.Close()
+	if bigResp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body status = %d, want %d", bigResp.StatusCode, http.StatusRequestEntityTooLarge)
+	}
+}
+
+func TestStandaloneProxyEnforcesJWTPoPConfirmationJKT(t *testing.T) {
+	rsaPriv, _ := rsa.GenerateKey(rand.Reader, 2048)
+	edPub, edPriv, _ := ed25519.GenerateKey(rand.Reader)
+	_, wrongPriv, _ := ed25519.GenerateKey(rand.Reader)
+	wrongPub := wrongPriv.Public().(ed25519.PublicKey)
+	jkt, _ := identity.JWKThumbprint(edPub)
+
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{
+				{
+					"kty": "RSA", "kid": "idp-rsa", "alg": "RS256", "use": "sig",
+					"n": base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+					"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaPriv.E)).Bytes()),
+				},
+				{
+					"kty": "OKP", "crv": "Ed25519", "kid": "pop-good", "alg": "EdDSA", "use": "sig",
+					"x": base64.RawURLEncoding.EncodeToString(edPub),
+				},
+				{
+					"kty": "OKP", "crv": "Ed25519", "kid": "pop-wrong", "alg": "EdDSA", "use": "sig",
+					"x": base64.RawURLEncoding.EncodeToString(wrongPub),
+				},
+			},
+		})
+	}))
+	defer jwksSrv.Close()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	defer upstream.Close()
+	upURL, _ := url.Parse(upstream.URL)
+
+	now := time.Now()
+	jwtTok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"iss": "https://idp.internal",
+		"aud": "cluster.local",
+		"sub": "agent-pop",
+		"iat": now.Unix(),
+		"exp": now.Add(5 * time.Minute).Unix(),
+		"cnf": map[string]any{"jkt": jkt},
+	})
+	jwtTok.Header["kid"] = "idp-rsa"
+	bearer, err := jwtTok.SignedString(rsaPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxySrv := httptest.NewServer(NewHandler(HandlerOpts{
+		UpstreamURL: upURL,
+		Engine:      policy.NewRuleEngine([]v1alpha1.Rule{{Action: v1alpha1.ActionAllow}}),
+		Auditor:     audit.NewLogEmitter(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		Verifier: identity.NewJWKSVerifier(identity.JWKSVerifierConfig{
+			JWKSURI: jwksSrv.URL, Issuer: "https://idp.internal", Audiences: []string{"cluster.local"},
+		}),
+		HTTPSig: httpsig.NewVerifier(httpsig.Config{
+			Keys: httpsig.NewJWKSKeyResolver(jwksSrv.URL),
+		}),
+		HTTPSigRequired:  false,
+		MediateInference: true,
+		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}))
+	defer proxySrv.Close()
+
+	body := []byte(`{"model":"qwen3:4b","messages":[{"role":"user","content":"hi"}]}`)
+
+	// 1. PoP JWT with NO HTTP signature -> 403!
+	rUnsigned, _ := http.NewRequest(http.MethodPost, proxySrv.URL+"/v1/chat/completions", bytes.NewReader(body))
+	rUnsigned.Header.Set("Authorization", "Bearer "+bearer)
+	respUnsigned, _ := http.DefaultClient.Do(rUnsigned)
+	_ = respUnsigned.Body.Close()
+	if respUnsigned.StatusCode != http.StatusForbidden {
+		t.Fatalf("PoP JWT without signature status = %d, want 403", respUnsigned.StatusCode)
+	}
+
+	// 2. PoP JWT signed by wrong key (`pop-wrong`) -> 403!
+	rWrong, _ := http.NewRequest(http.MethodPost, proxySrv.URL+"/v1/chat/completions", bytes.NewReader(body))
+	rWrong.Header.Set("Authorization", "Bearer "+bearer)
+	_ = httpsig.Sign(httpsig.SignParams{
+		Method: "POST", Path: "/v1/chat/completions", Headers: rWrong.Header,
+		Body: body, KeyID: "pop-wrong", Signer: wrongPriv, Nonce: "n1",
+	})
+	respWrong, _ := http.DefaultClient.Do(rWrong)
+	_ = respWrong.Body.Close()
+	if respWrong.StatusCode != http.StatusForbidden {
+		t.Fatalf("PoP JWT signed by wrong key status = %d, want 403", respWrong.StatusCode)
+	}
+
+	// 3. PoP JWT signed by bound key (`pop-good`) -> 200!
+	rGood, _ := http.NewRequest(http.MethodPost, proxySrv.URL+"/v1/chat/completions", bytes.NewReader(body))
+	rGood.Header.Set("Authorization", "Bearer "+bearer)
+	_ = httpsig.Sign(httpsig.SignParams{
+		Method: "POST", Path: "/v1/chat/completions", Headers: rGood.Header,
+		Body: body, KeyID: "pop-good", Signer: edPriv, Nonce: "n2",
+	})
+	respGood, _ := http.DefaultClient.Do(rGood)
+	_ = respGood.Body.Close()
+	if respGood.StatusCode != http.StatusOK {
+		t.Fatalf("PoP JWT signed by bound key status = %d, want 200", respGood.StatusCode)
 	}
 }

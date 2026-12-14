@@ -397,19 +397,19 @@ func (s *Server) decide(ctx context.Context, t *Translated) policy.Decision {
 		if r := s.verifyRun(t); r != nil {
 			return refuse(policy.Decision{RuleIndex: -1}, r)
 		}
-		if t.Policy.Run != nil {
-			call.Session = t.Policy.Run.ID
-		}
+	}
+	if t.Policy.Run != nil {
+		call.Session = t.Policy.Run.ID
 	}
 	if s.httpSig != nil {
+		var expectedJKT string
+		if t.Policy.Run != nil {
+			expectedJKT = t.Policy.Run.ConfirmationJKT
+		}
 		hasSigHeaders := t.Headers.Get(httpsig.HeaderSignature) != "" ||
 			t.Headers.Get(httpsig.HeaderSignatureInput) != "" ||
 			t.Headers.Get(httpsig.HeaderContentDigest) != ""
-		if s.httpSigRequired || hasSigHeaders {
-			var expectedJKT string
-			if t.Policy.Run != nil {
-				expectedJKT = t.Policy.Run.ConfirmationJKT
-			}
+		if s.httpSigRequired || expectedJKT != "" || hasSigHeaders {
 			if r := s.httpSig.Verify(httpsig.Request{
 				Method:      t.Method,
 				Authority:   t.Policy.Target,
@@ -425,12 +425,25 @@ func (s *Server) decide(ctx context.Context, t *Translated) policy.Decision {
 
 	if r := s.gates.Admit(call); r != nil {
 		if r.Gate == gates.GateCircuit && s.gates.Breaker.FirstTrip(call.Session) {
+			var subject string
+			if t.Policy.Identity != nil {
+				subject = t.Policy.Identity.Subject
+			}
+			attester := identity.AttesterNone
+			assurance := AssuranceNone
+			if t.Attestation != nil {
+				attester = t.Attestation.Attester
+				assurance = AssuranceAttested
+			}
+			if t.Policy.Run != nil {
+				assurance = AssuranceMedium
+			}
 			s.emit(ctx, audit.Event{
 				Type: audit.EventCircuitTripped, Target: t.Policy.Target, ToolName: t.Policy.ToolName,
 				Gate: r.Gate, ReasonClass: r.ReasonClass, Reason: r.Reason,
-				RunID: call.Session, SessionID: call.Session, Identity: t.Policy.Identity.Subject,
+				RunID: call.Session, SessionID: call.Session, Identity: subject,
 				WorkloadPrincipal: t.RawPrincipal, RunWorkload: runWorkload(t.Policy.Run),
-				Attester: t.Attestation.Attester, Assurance: AssuranceMedium,
+				Attester: attester, Assurance: assurance,
 			})
 		}
 		return refuse(policy.Decision{RuleIndex: -1}, r)

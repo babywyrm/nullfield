@@ -177,14 +177,20 @@ type partialCall struct {
 	args  strings.Builder
 }
 
-// SSEAccumulator incrementally parses Server-Sent Events chunks (OpenAI and
-// Anthropic streaming formats) without delaying token streaming, assembling
-// fragmented tool call arguments until `data: [DONE]` or `message_stop`.
+const maxSSEAccumulatedBytes = 4 << 20 // 4 MiB cap on accumulated SSE metadata/deltas
+
+// SSEAccumulator incrementally parses Server-Sent Events chunks (OpenAI chat
+// and responses, Anthropic, and Ollama streaming formats) without delaying
+// token streaming, assembling fragmented tool call arguments until terminal
+// stream completion.
 type SSEAccumulator struct {
 	lineBuf   bytes.Buffer
+	totalSeen int
+	capped    bool
 	model     string
 	nextOrder int
 	openAI    map[[2]int]*partialCall
+	responses map[int]*partialCall
 	anthropic map[int]*partialCall
 	done      bool
 }
@@ -193,13 +199,26 @@ type SSEAccumulator struct {
 func NewSSEAccumulator() *SSEAccumulator {
 	return &SSEAccumulator{
 		openAI:    make(map[[2]int]*partialCall),
+		responses: make(map[int]*partialCall),
 		anthropic: make(map[int]*partialCall),
 	}
 }
 
 // Write feeds the next raw SSE byte chunk and reports whether a terminal SSE
-// marker (`data: [DONE]` or Anthropic `message_stop`) has been reached.
+// marker (`data: [DONE]`, `response.completed`, or `message_stop`) has arrived.
 func (a *SSEAccumulator) Write(chunk []byte) bool {
+	if a.capped {
+		return false
+	}
+	if a.totalSeen+len(chunk) > maxSSEAccumulatedBytes {
+		a.capped = true
+		a.lineBuf.Reset()
+		clear(a.openAI)
+		clear(a.responses)
+		clear(a.anthropic)
+		return false
+	}
+	a.totalSeen += len(chunk)
 	a.lineBuf.Write(chunk)
 	for {
 		data := a.lineBuf.Bytes()
@@ -215,10 +234,12 @@ func (a *SSEAccumulator) Write(chunk []byte) bool {
 }
 
 func (a *SSEAccumulator) consumeLine(line string) {
-	if !strings.HasPrefix(line, "data:") {
+	payload := strings.TrimSpace(line)
+	if strings.HasPrefix(payload, "data:") {
+		payload = strings.TrimSpace(strings.TrimPrefix(payload, "data:"))
+	} else if !strings.HasPrefix(payload, "{") {
 		return
 	}
-	payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 	if payload == "" {
 		return
 	}
@@ -228,20 +249,27 @@ func (a *SSEAccumulator) consumeLine(line string) {
 	}
 
 	var frame struct {
-		Model   string `json:"model"`
-		Type    string `json:"type"`
-		Index   int    `json:"index"`
-		Message *struct {
+		Model       string          `json:"model"`
+		Type        string          `json:"type"`
+		Index       int             `json:"index"`
+		OutputIndex int             `json:"output_index"`
+		Done        bool            `json:"done"`
+		Delta       json.RawMessage `json:"delta"`
+		Response    *struct {
 			Model string `json:"model"`
+		} `json:"response"`
+		Item *struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"item"`
+		Message *struct {
+			Model     string           `json:"model"`
+			ToolCalls []openAIToolCall `json:"tool_calls"`
 		} `json:"message"`
 		ContentBlock *struct {
 			Type string `json:"type"`
 			Name string `json:"name"`
 		} `json:"content_block"`
-		Delta *struct {
-			Type        string `json:"type"`
-			PartialJSON string `json:"partial_json"`
-		} `json:"delta"`
 		Choices []struct {
 			Index int `json:"index"`
 			Delta struct {
@@ -261,11 +289,27 @@ func (a *SSEAccumulator) consumeLine(line string) {
 	if frame.Model != "" {
 		a.model = frame.Model
 	}
-	if frame.Message != nil && frame.Message.Model != "" {
-		a.model = frame.Message.Model
+	if frame.Response != nil && frame.Response.Model != "" {
+		a.model = frame.Response.Model
+	}
+	if frame.Message != nil {
+		if frame.Message.Model != "" {
+			a.model = frame.Message.Model
+		}
+		for i, tc := range frame.Message.ToolCalls {
+			if c, valid := normalizeOpenAIToolCall(tc); valid {
+				slot := &partialCall{order: a.nextOrder, name: c.Name}
+				slot.args.Write(c.ArgumentsJSON)
+				a.nextOrder++
+				a.openAI[[2]int{-1, a.nextOrder + i}] = slot
+			}
+		}
+	}
+	if frame.Done {
+		a.done = true
 	}
 
-	// OpenAI streaming tool_calls deltas
+	// OpenAI chat.completion.chunk tool_calls deltas
 	for _, ch := range frame.Choices {
 		for _, tc := range ch.Delta.ToolCalls {
 			key := [2]int{ch.Index, tc.Index}
@@ -284,7 +328,7 @@ func (a *SSEAccumulator) consumeLine(line string) {
 		}
 	}
 
-	// Anthropic streaming content_block_start / content_block_delta / message_stop
+	// Anthropic and OpenAI /v1/responses streaming events
 	switch frame.Type {
 	case "content_block_start":
 		if frame.ContentBlock != nil && frame.ContentBlock.Type == "tool_use" && frame.ContentBlock.Name != "" {
@@ -293,12 +337,31 @@ func (a *SSEAccumulator) consumeLine(line string) {
 			a.anthropic[frame.Index] = slot
 		}
 	case "content_block_delta":
-		if frame.Delta != nil && frame.Delta.Type == "input_json_delta" {
+		var d struct {
+			Type        string `json:"type"`
+			PartialJSON string `json:"partial_json"`
+		}
+		if len(frame.Delta) > 0 && json.Unmarshal(frame.Delta, &d) == nil && d.Type == "input_json_delta" {
 			if slot, ok := a.anthropic[frame.Index]; ok {
-				slot.args.WriteString(frame.Delta.PartialJSON)
+				slot.args.WriteString(d.PartialJSON)
 			}
 		}
 	case "message_stop":
+		a.done = true
+	case "response.output_item.added":
+		if frame.Item != nil && frame.Item.Type == "function_call" && frame.Item.Name != "" {
+			slot := &partialCall{order: a.nextOrder, name: frame.Item.Name}
+			a.nextOrder++
+			a.responses[frame.OutputIndex] = slot
+		}
+	case "response.function_call_arguments.delta":
+		var deltaStr string
+		if len(frame.Delta) > 0 && json.Unmarshal(frame.Delta, &deltaStr) == nil {
+			if slot, ok := a.responses[frame.OutputIndex]; ok {
+				slot.args.WriteString(deltaStr)
+			}
+		}
+	case "response.completed":
 		a.done = true
 	}
 }
@@ -306,12 +369,18 @@ func (a *SSEAccumulator) consumeLine(line string) {
 // Finish flushes any trailing unterminated line and returns the model name and
 // ordered tool calls assembled across the stream.
 func (a *SSEAccumulator) Finish() (string, []ToolCall) {
+	if a.capped {
+		return "", nil
+	}
 	if rem := strings.TrimRight(a.lineBuf.String(), "\r\n"); rem != "" {
 		a.lineBuf.Reset()
 		a.consumeLine(rem)
 	}
 	var partials []*partialCall
 	for _, p := range a.openAI {
+		partials = append(partials, p)
+	}
+	for _, p := range a.responses {
 		partials = append(partials, p)
 	}
 	for _, p := range a.anthropic {

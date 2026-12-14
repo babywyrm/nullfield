@@ -101,9 +101,7 @@ func (v *RunTokenVerifier) Verify(token, workload string) (*Identity, *Run, erro
 		Presenter: workload,
 	}
 	run.Context, _ = id.Claims["tctx"].(map[string]any)
-	if cnf, ok := id.Claims["cnf"].(map[string]any); ok {
-		run.ConfirmationJKT, _ = cnf["jkt"].(string)
-	}
+	run.ConfirmationJKT = ConfirmationJKTFromClaims(id.Claims)
 	if run.ID == "" || run.Workload == "" {
 		return nil, nil, fmt.Errorf("run token: txn and req_wl must be non-empty strings")
 	}
@@ -116,6 +114,16 @@ func (v *RunTokenVerifier) Verify(token, workload string) (*Identity, *Run, erro
 
 func (v *RunTokenVerifier) mayPresent(presenter, reqWorkload string) bool {
 	return MayPresent(v.delegates, presenter, reqWorkload)
+}
+
+// ConfirmationJKTFromClaims extracts an RFC 7800 `cnf.jkt` JWK thumbprint from
+// a parsed JWT claims map, returning "" when absent.
+func ConfirmationJKTFromClaims(claims map[string]any) string {
+	if cnf, ok := claims["cnf"].(map[string]any); ok {
+		jkt, _ := cnf["jkt"].(string)
+		return jkt
+	}
+	return ""
 }
 
 // MayPresent reports whether presenter is authorized by delegates to present a

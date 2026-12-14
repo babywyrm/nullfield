@@ -135,3 +135,38 @@ func TestSSEAccumulatorAnthropicToolUseDeltas(t *testing.T) {
 		t.Fatalf("Anthropic SSE Finish() = (%q, %+v)", model, calls)
 	}
 }
+
+func TestSSEAccumulatorOpenAIResponsesOllamaAndOversizeCap(t *testing.T) {
+	// 1. OpenAI /v1/responses streaming SSE
+	respAcc := NewSSEAccumulator()
+	respFrames := strings.Join([]string{
+		`event: response.created`,
+		`data: {"type":"response.created","response":{"model":"gpt-5"}}`,
+		``,
+		`event: response.output_item.added`,
+		`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","name":"lookup"}}`,
+		``,
+		`event: response.function_call_arguments.delta`,
+		`data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"id\":42}"}`,
+		``,
+		`event: response.completed`,
+		`data: {"type":"response.completed"}`,
+		``,
+	}, "\n")
+	if done := respAcc.Write([]byte(respFrames)); !done {
+		t.Fatal("expected done=true on response.completed")
+	}
+	model, calls := respAcc.Finish()
+	if model != "gpt-5" || len(calls) != 1 || calls[0].Name != "lookup" || string(calls[0].ArgumentsJSON) != `{"id":42}` {
+		t.Fatalf("OpenAI /v1/responses SSE Finish() = (%q, %+v)", model, calls)
+	}
+
+	// 2. Oversized (> 4 MiB) SSE stream is capped safely and drops partial state.
+	bigAcc := NewSSEAccumulator()
+	huge := "data: {\"model\":\"qwen3:4b\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"echo\",\"arguments\":\"" + strings.Repeat("a", (4<<20)+1024)
+	bigAcc.Write([]byte(huge))
+	bigAcc.Write([]byte("\"}}]}}]}\n\ndata: [DONE]\n\n"))
+	if _, cappedCalls := bigAcc.Finish(); len(cappedCalls) != 0 {
+		t.Fatalf("expected oversized SSE stream to drop tool calls, got %+v", cappedCalls)
+	}
+}

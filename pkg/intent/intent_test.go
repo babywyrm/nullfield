@@ -265,3 +265,85 @@ func TestMintAndVerifyES256AndRejectAccessTokenType(t *testing.T) {
 	}
 }
 
+func TestVerifyRejectsUnboundWorkloadAndRunDowngrades(t *testing.T) {
+	signer, err := NewSigner(SignerConfig{
+		KeyID:  "intent-bind-1",
+		Issuer: "https://extproc.nullfield.internal",
+		TTL:    time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwksSrv := httptest.NewServer(signer.JWKSHandler())
+	defer jwksSrv.Close()
+
+	v := NewVerifier(VerifierConfig{
+		JWKSURI:     jwksSrv.URL,
+		Audience:    "cluster.local",
+		Issuer:      "https://extproc.nullfield.internal",
+		MaxLifetime: 2 * time.Minute,
+	})
+
+	h, _ := ArgsHash(map[string]any{"repo": "acme/widgets"})
+
+	// 1. Token minted WITHOUT req_wl presented by an attested caller MUST fail intent_unbound.
+	unboundWLTok, err := signer.Mint(MintParams{
+		Audience: "cluster.local",
+		Model:    "qwen3:4b",
+		Intents:  []ProposedTool{{Tool: "echo", ArgsSHA256: h}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ref := v.Verify(CheckParams{
+		Token:           unboundWLTok,
+		CallerPrincipal: "spiffe://cluster.local/ns/agents/sa/worker",
+		Tool:            "echo",
+		Arguments:       map[string]any{"repo": "acme/widgets"},
+	}); ref == nil || ref.ReasonClass != ReasonIntentUnbound {
+		t.Fatalf("unbound req_wl for attested caller = %+v, want intent_unbound", ref)
+	}
+
+	// 2. Token minted WITH txn="run-99" presented without RunID (Txn-Token stripped) MUST fail intent_unbound.
+	runBoundTok, err := signer.Mint(MintParams{
+		Audience: "cluster.local",
+		Workload: "spiffe://cluster.local/ns/agents/sa/worker",
+		RunID:    "run-99",
+		Model:    "qwen3:4b",
+		Intents:  []ProposedTool{{Tool: "echo", ArgsSHA256: h}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ref := v.Verify(CheckParams{
+		Token:           runBoundTok,
+		CallerPrincipal: "spiffe://cluster.local/ns/agents/sa/worker",
+		RunID:           "",
+		Tool:            "echo",
+		Arguments:       map[string]any{"repo": "acme/widgets"},
+	}); ref == nil || ref.ReasonClass != ReasonIntentUnbound {
+		t.Fatalf("stripped RunID for run-bound Txn-Intent = %+v, want intent_unbound", ref)
+	}
+
+	// 3. Token minted WITHOUT txn presented inside an active run ("run-99") MUST fail intent_unbound.
+	noRunTok, err := signer.Mint(MintParams{
+		Audience: "cluster.local",
+		Workload: "spiffe://cluster.local/ns/agents/sa/worker",
+		Model:    "qwen3:4b",
+		Intents:  []ProposedTool{{Tool: "echo", ArgsSHA256: h}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ref := v.Verify(CheckParams{
+		Token:           noRunTok,
+		CallerPrincipal: "spiffe://cluster.local/ns/agents/sa/worker",
+		RunID:           "run-99",
+		Tool:            "echo",
+		Arguments:       map[string]any{"repo": "acme/widgets"},
+	}); ref == nil || ref.ReasonClass != ReasonIntentUnbound {
+		t.Fatalf("unbound txn inside active run = %+v, want intent_unbound", ref)
+	}
+}
+
+

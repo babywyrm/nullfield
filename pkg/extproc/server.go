@@ -84,7 +84,7 @@ func (s *Server) Process(srv extprocv3.ExternalProcessor_ProcessServer) error {
 			return nil
 		}
 		if err != nil {
-			if status.Code(err) == codes.Canceled || errors.Is(srv.Context().Err(), srv.Context().Err()) && srv.Context().Err() != nil {
+			if status.Code(err) == codes.Canceled || srv.Context().Err() != nil {
 				return nil
 			}
 			return err

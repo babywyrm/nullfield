@@ -3,6 +3,8 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -103,27 +105,34 @@ func NewHandler(opts HandlerOpts) *Handler {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)) // 1 MiB cap
+	body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1)) // 1 MiB cap
 	if err != nil {
 		h.writeJSONRPCError(w, nil, ErrCodeParse, "failed to read request body")
+		return
+	}
+	if len(body) > 1<<20 {
+		writeHTTPJSONError(w, http.StatusRequestEntityTooLarge, "request body exceeds 1 MiB limit")
 		return
 	}
 	setRequestBody(r, body)
 
 	ctx := r.Context()
 
+	var sigJKT string
 	if h.httpSig != nil {
 		hasSigHeaders := r.Header.Get(httpsig.HeaderSignature) != "" ||
 			r.Header.Get(httpsig.HeaderSignatureInput) != "" ||
 			r.Header.Get(httpsig.HeaderContentDigest) != ""
 		if h.httpSigRequired || hasSigHeaders {
-			if ref := h.httpSig.Verify(httpsig.Request{
+			var ref *gates.Refusal
+			sigJKT, ref = h.httpSig.VerifyWithThumbprint(httpsig.Request{
 				Method:    r.Method,
 				Authority: r.Host,
 				Path:      r.URL.RequestURI(),
 				Headers:   r.Header,
 				Body:      body,
-			}); ref != nil {
+			})
+			if ref != nil {
 				h.auditor.Emit(ctx, audit.Event{
 					Type:           audit.EventArbiterDecision,
 					Target:         r.Host,
@@ -144,6 +153,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var req JSONRPCRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		// Not JSON-RPC — pass through as non-MCP traffic.
+		if h.intentTokens != nil {
+			r.Header.Del(intent.HeaderIntent)
+		}
 		setRequestBody(r, body)
 		h.upstream.ServeHTTP(w, r)
 		return
@@ -151,7 +163,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if req.Method == "" && (h.mediateInference || h.httpSig != nil) {
 		if inv, ok := inference.Parse(r.Method, r.URL.RequestURI(), string(body)); ok {
-			h.handleInference(ctx, w, r, body, inv)
+			h.handleInference(ctx, w, r, body, inv, sigJKT)
 			return
 		}
 	}
@@ -179,6 +191,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if ref := checkPoPThumbprint(id, sigJKT); ref != nil {
+		h.auditor.Emit(ctx, eventWithIdentity(audit.Event{
+			Type:           audit.EventArbiterDecision,
+			Transport:      policy.TransportMCP,
+			Target:         r.Host,
+			Method:         req.Method,
+			Gate:           ref.Gate,
+			ReasonClass:    ref.ReasonClass,
+			Reason:         ref.Reason,
+			Counterfactual: "NONE",
+		}, id))
+		writeHTTPJSONError(w, http.StatusForbidden, ref.Reason)
+		return
+	}
 
 	ctx = identity.WithIdentity(ctx, id)
 
@@ -188,6 +214,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Non-tools/call MCP methods — audit and forward.
+	if h.intentTokens != nil {
+		r.Header.Del(intent.HeaderIntent)
+	}
 	h.auditor.Emit(ctx, audit.Event{
 		Type:     audit.EventMCPRequest,
 		Method:   req.Method,
@@ -220,7 +249,7 @@ func (h *Handler) handleToolsCall(ctx context.Context, w http.ResponseWriter, r 
 			verified, ref := h.intentTokens.Verify(intent.CheckParams{
 				Token:           rawIntent,
 				CallerPrincipal: id.Subject,
-				RunID:           id.SessionID,
+				RunID:           runIDForIntent(r, id),
 				Tool:            tc.Name,
 				Arguments:       tc.Arguments,
 			})
@@ -579,7 +608,7 @@ func (h *Handler) writeJSONRPCError(w http.ResponseWriter, id any, code int, mes
 	json.NewEncoder(w).Encode(resp)
 }
 
-func (h *Handler) handleInference(ctx context.Context, w http.ResponseWriter, r *http.Request, body []byte, inv inference.Invocation) {
+func (h *Handler) handleInference(ctx context.Context, w http.ResponseWriter, r *http.Request, body []byte, inv inference.Invocation, sigJKT string) {
 	op := strings.TrimSpace(r.Method + " " + r.URL.RequestURI())
 	var id *identity.Identity
 	if h.verifier != nil {
@@ -608,6 +637,20 @@ func (h *Handler) handleInference(ctx context.Context, w http.ResponseWriter, r 
 		ctx = identity.WithIdentity(ctx, id)
 	} else {
 		id = &identity.Identity{}
+	}
+	if ref := checkPoPThumbprint(id, sigJKT); ref != nil {
+		h.auditor.Emit(ctx, eventWithIdentity(audit.Event{
+			Type:           audit.EventArbiterDecision,
+			Transport:      policy.TransportModelFunctions,
+			Target:         r.Host,
+			Method:         op,
+			Gate:           ref.Gate,
+			ReasonClass:    ref.ReasonClass,
+			Reason:         ref.Reason,
+			Counterfactual: "NONE",
+		}, id))
+		writeHTTPJSONError(w, http.StatusForbidden, ref.Reason)
+		return
 	}
 
 	call := gates.Call{Subject: id.Subject, Session: id.SessionID}
@@ -689,12 +732,64 @@ func (h *Handler) handleInference(ctx context.Context, w http.ResponseWriter, r 
 	}, id))
 	setRequestBody(r, body)
 	if h.intentSigner != nil {
-		iw := newIntentResponseWriter(w, h.intentSigner, h.intentAudience, id.Subject, id.SessionID, h.logger)
+		iw := newIntentResponseWriter(w, h.intentSigner, h.intentAudience, id.Subject, runIDForIntent(r, id), h.logger)
 		h.upstream.ServeHTTP(iw, r)
 		iw.Finalize()
 		return
 	}
 	h.upstream.ServeHTTP(w, r)
+}
+
+func checkPoPThumbprint(id *identity.Identity, sigJKT string) *gates.Refusal {
+	if id == nil {
+		return nil
+	}
+	wantJKT := identity.ConfirmationJKTFromClaims(id.Claims)
+	if wantJKT == "" {
+		return nil
+	}
+	if sigJKT == "" {
+		return &gates.Refusal{
+			Gate:        httpsig.GateHTTPSig,
+			ReasonClass: httpsig.ReasonSignatureMissing,
+			Reason:      "token carries cnf.jkt proof-of-possession requirement but request is unsigned",
+		}
+	}
+	if subtle.ConstantTimeCompare([]byte(sigJKT), []byte(wantJKT)) != 1 {
+		return &gates.Refusal{
+			Gate:        httpsig.GateHTTPSig,
+			ReasonClass: httpsig.ReasonSignatureInvalid,
+			Reason:      "signing key thumbprint does not match token cnf.jkt",
+		}
+	}
+	return nil
+}
+
+// runIDForIntent extracts a cross-hop run identifier (`txn` claim on the
+// verified JWT or inbound Txn-Token header) rather than Mcp-Session-Id, which
+// MCP Streamable HTTP attaches only on /mcp and never on LLM endpoints.
+func runIDForIntent(r *http.Request, id *identity.Identity) string {
+	if id != nil && id.Claims != nil {
+		if txn, ok := id.Claims["txn"].(string); ok && txn != "" {
+			return txn
+		}
+	}
+	raw := strings.TrimSpace(r.Header.Get(identity.RunTokenHeader))
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Txn string `json:"txn"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	return claims.Txn
 }
 
 type intentResponseMode int
