@@ -41,6 +41,8 @@ func TranslateResponse(resp *tetragonpb.GetEventsResponse) (*TranslatedEvent, bo
 		return translateExec(resp.NodeName, resp.ProcessExec)
 	case resp.ProcessKprobe != nil:
 		return translateKprobe(resp.NodeName, resp.ProcessKprobe)
+	case resp.ProcessLSM != nil:
+		return translateKprobe(resp.NodeName, resp.ProcessLSM)
 	default:
 		return nil, false
 	}
@@ -93,6 +95,13 @@ func translateKprobe(node string, kp *tetragonpb.ProcessKprobe) (*TranslatedEven
 
 	for _, a := range kp.Args {
 		switch {
+		case a.LinuxBinprmArg != nil && a.LinuxBinprmArg.Path != "":
+			transport = policy.TransportSubprocess
+			operation = "execve"
+			target = joinMountPath("", a.LinuxBinprmArg.Path)
+			if a.LinuxBinprmArg.Flags != "" {
+				args["flags"] = a.LinuxBinprmArg.Flags
+			}
 		case a.FileArg != nil:
 			transport = policy.TransportInProcessSDK
 			operation = "file.open"
@@ -198,6 +207,7 @@ type jsonLine struct {
 	NodeName      string            `json:"node_name"`
 	ProcessExec   *jsonProcessExec  `json:"process_exec"`
 	ProcessKprobe *jsonProcessProbe `json:"process_kprobe"`
+	ProcessLSM    *jsonProcessProbe `json:"process_lsm"`
 }
 
 type jsonProcessExec struct {
@@ -266,6 +276,14 @@ type jsonProbeArg struct {
 		Addr   string `json:"addr"`
 		Port   uint32 `json:"port"`
 	} `json:"sockaddr_arg"`
+	LinuxBinprmArg *struct {
+		Path  string `json:"path"`
+		Flags string `json:"flags"`
+	} `json:"linux_binprm_arg"`
+	LinuxBinprm *struct {
+		Path  string `json:"path"`
+		Flags string `json:"flags"`
+	} `json:"linux_binprm"`
 }
 
 // DecodeNDJSON reads newline-delimited Tetragon JSON events and returns all
@@ -304,41 +322,53 @@ func (jl jsonLine) toProto() *tetragonpb.GetEventsResponse {
 		}
 	}
 	if jl.ProcessKprobe != nil {
-		args := make([]tetragonpb.KprobeArgument, 0, len(jl.ProcessKprobe.Args))
-		for _, a := range jl.ProcessKprobe.Args {
-			pa := tetragonpb.KprobeArgument{StringArg: a.StringArg, Label: a.Label}
-			if a.IntArg != nil {
-				pa.IntArg = *a.IntArg
-				pa.HasIntArg = true
-			}
-			if a.FileArg != nil {
-				pa.FileArg = &tetragonpb.KprobeFile{Mount: a.FileArg.Mount, Path: a.FileArg.Path, Flags: a.FileArg.Flags}
-			}
-			if a.PathArg != nil {
-				pa.PathArg = &tetragonpb.KprobePath{Mount: a.PathArg.Mount, Path: a.PathArg.Path, Flags: a.PathArg.Flags}
-			}
-			if a.SockArg != nil {
-				pa.SockArg = &tetragonpb.KprobeSock{
-					Family: a.SockArg.Family, Type: a.SockArg.Type, Protocol: a.SockArg.Protocol,
-					SAddr: a.SockArg.SAddr, DAddr: a.SockArg.DAddr, SPort: a.SockArg.SPort, DPort: a.SockArg.DPort,
-				}
-			}
-			if a.SockaddrArg != nil {
-				pa.SockaddrArg = &tetragonpb.KprobeSockaddr{
-					Family: a.SockaddrArg.Family, Addr: a.SockaddrArg.Addr, Port: a.SockaddrArg.Port,
-				}
-			}
-			args = append(args, pa)
-		}
-		resp.ProcessKprobe = &tetragonpb.ProcessKprobe{
-			Process:      toProtoProcess(jl.ProcessKprobe.Process),
-			Parent:       toProtoProcess(jl.ProcessKprobe.Parent),
-			FunctionName: jl.ProcessKprobe.FunctionName,
-			PolicyName:   jl.ProcessKprobe.PolicyName,
-			Args:         args,
-		}
+		resp.ProcessKprobe = toProtoProbe(jl.ProcessKprobe)
+	}
+	if jl.ProcessLSM != nil {
+		resp.ProcessLSM = toProtoProbe(jl.ProcessLSM)
 	}
 	return resp
+}
+
+func toProtoProbe(jp *jsonProcessProbe) *tetragonpb.ProcessKprobe {
+	args := make([]tetragonpb.KprobeArgument, 0, len(jp.Args))
+	for _, a := range jp.Args {
+		pa := tetragonpb.KprobeArgument{StringArg: a.StringArg, Label: a.Label}
+		if a.IntArg != nil {
+			pa.IntArg = *a.IntArg
+			pa.HasIntArg = true
+		}
+		if a.FileArg != nil {
+			pa.FileArg = &tetragonpb.KprobeFile{Mount: a.FileArg.Mount, Path: a.FileArg.Path, Flags: a.FileArg.Flags}
+		}
+		if a.PathArg != nil {
+			pa.PathArg = &tetragonpb.KprobePath{Mount: a.PathArg.Mount, Path: a.PathArg.Path, Flags: a.PathArg.Flags}
+		}
+		if a.SockArg != nil {
+			pa.SockArg = &tetragonpb.KprobeSock{
+				Family: a.SockArg.Family, Type: a.SockArg.Type, Protocol: a.SockArg.Protocol,
+				SAddr: a.SockArg.SAddr, DAddr: a.SockArg.DAddr, SPort: a.SockArg.SPort, DPort: a.SockArg.DPort,
+			}
+		}
+		if a.SockaddrArg != nil {
+			pa.SockaddrArg = &tetragonpb.KprobeSockaddr{
+				Family: a.SockaddrArg.Family, Addr: a.SockaddrArg.Addr, Port: a.SockaddrArg.Port,
+			}
+		}
+		if a.LinuxBinprmArg != nil {
+			pa.LinuxBinprmArg = &tetragonpb.KprobeLinuxBinprm{Path: a.LinuxBinprmArg.Path, Flags: a.LinuxBinprmArg.Flags}
+		} else if a.LinuxBinprm != nil {
+			pa.LinuxBinprmArg = &tetragonpb.KprobeLinuxBinprm{Path: a.LinuxBinprm.Path, Flags: a.LinuxBinprm.Flags}
+		}
+		args = append(args, pa)
+	}
+	return &tetragonpb.ProcessKprobe{
+		Process:      toProtoProcess(jp.Process),
+		Parent:       toProtoProcess(jp.Parent),
+		FunctionName: jp.FunctionName,
+		PolicyName:   jp.PolicyName,
+		Args:         args,
+	}
 }
 
 func toProtoProcess(p *jsonProcess) *tetragonpb.Process {

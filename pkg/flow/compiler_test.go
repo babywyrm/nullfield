@@ -1,10 +1,14 @@
 package flow
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	v1alpha1 "github.com/babywyrm/nullfield/api/v1alpha1"
+	"github.com/babywyrm/nullfield/pkg/identity"
+	"github.com/babywyrm/nullfield/pkg/policy"
+	"gopkg.in/yaml.v3"
 )
 
 func TestCompileFlowEmitsPolicyAndRegistry(t *testing.T) {
@@ -533,6 +537,177 @@ func TestCompileFlowRejectsInvalidGeneratedControlApplyIntent(t *testing.T) {
 			})
 			if err == nil {
 				t.Fatal("expected invalid generatedControls apply intent to fail")
+			}
+		})
+	}
+}
+
+func TestCompileFlowEmitsTracingPolicyNamespacedAcrossModesAndHostPolicyRules(t *testing.T) {
+	makeDoc := func(enforcement string) AgenticFlow {
+		return AgenticFlow{
+			APIVersion: "nullfield.io/v1alpha1",
+			Kind:       "AgenticFlow",
+			Metadata:   v1alpha1.Metadata{Name: "demo-agent", Namespace: "agents"},
+			Spec: FlowSpec{
+				Selector: v1alpha1.Selector{MatchLabels: map[string]string{"app": "demo-agent"}},
+				Host: &HostSpec{
+					Enforcement:     enforcement,
+					AllowedBinaries: []string{"/usr/local/bin/python3", "/usr/bin/git"},
+					DenyPaths:       []string{"/var/run/secrets/kubernetes.io/serviceaccount/token", "/var/lib/teleport/bot"},
+					DenyRawEgress:   []string{"169.254.169.254/32", "10.0.0.0/8"},
+				},
+				GeneratedControls: &GeneratedControlsSpec{
+					Mode:  "apply",
+					Apply: []string{"TracingPolicyNamespaced"},
+				},
+				Tools: []FlowTool{{Name: "echo", Action: v1alpha1.ActionAllow}},
+			},
+		}
+	}
+
+	// 1. monitor mode: observation kprobes only (no matchActions) + working CEL host rules.
+	mon, err := Compile(makeDoc("monitor"))
+	if err != nil {
+		t.Fatalf("Compile(monitor) error: %v", err)
+	}
+	if len(mon.TracingPoliciesNamespaced) != 1 {
+		t.Fatalf("TracingPoliciesNamespaced = %d, want 1", len(mon.TracingPoliciesNamespaced))
+	}
+	tp := mon.TracingPoliciesNamespaced[0]
+	if tp.APIVersion != "cilium.io/v1alpha1" || tp.Kind != "TracingPolicyNamespaced" || tp.Metadata.Name != "demo-agent-host" {
+		t.Fatalf("unexpected TracingPolicyNamespaced header: %+v", tp.Metadata)
+	}
+	if tp.Spec.PodSelector.MatchLabels["app"] != "demo-agent" {
+		t.Fatalf("podSelector = %+v", tp.Spec.PodSelector)
+	}
+	if len(tp.Spec.KProbes) != 3 || len(tp.Spec.LSMHooks) != 0 {
+		t.Fatalf("monitor kprobes=%d lsmhooks=%d, want 3 and 0", len(tp.Spec.KProbes), len(tp.Spec.LSMHooks))
+	}
+	for _, kp := range tp.Spec.KProbes {
+		if len(kp.Selectors[0].MatchActions) != 0 {
+			t.Fatalf("monitor kprobe %s unexpectedly emitted matchActions: %+v", kp.Call, kp.Selectors[0].MatchActions)
+		}
+	}
+
+	outYAML, err := MarshalArtifactsYAML(mon)
+	if err != nil || !strings.Contains(string(outYAML), "kind: TracingPolicyNamespaced") {
+		t.Fatalf("MarshalArtifactsYAML missing TracingPolicyNamespaced: err=%v\n%s", err, outYAML)
+	}
+
+	// Verify compiled NullfieldPolicy parses cleanly and enforces Transport D/C/B host rules.
+	polYAML, err := yaml.Marshal(mon.Policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedSpec, err := policy.ParseSpec(polYAML)
+	if err != nil {
+		t.Fatalf("compiled NullfieldPolicy rejected by ParseSpec: %v\n%s", err, polYAML)
+	}
+	eng := policy.NewRuleEngine(parsedSpec.Rules)
+	id := &identity.Identity{Subject: "spiffe://cluster.local/ns/agents/sa/demo-agent"}
+
+	if dec := eng.Evaluate(context.Background(), policy.Request{Transport: "D", Operation: "execve", Target: "/usr/local/bin/python3", Identity: id}); !dec.Allowed {
+		t.Fatalf("allowed binary /usr/local/bin/python3 denied: %+v", dec)
+	}
+	if dec := eng.Evaluate(context.Background(), policy.Request{Transport: "D", Operation: "execve", Target: "/bin/sh", Identity: id}); dec.Allowed {
+		t.Fatalf("unlisted binary /bin/sh allowed: %+v", dec)
+	}
+	if dec := eng.Evaluate(context.Background(), policy.Request{Transport: "C", Operation: "file.open", Target: "/var/lib/teleport/bot/identity", Identity: id}); dec.Allowed {
+		t.Fatalf("denied prefix path /var/lib/teleport/bot/identity allowed: %+v", dec)
+	}
+	if dec := eng.Evaluate(context.Background(), policy.Request{Transport: "C", Operation: "file.open", Target: "/tmp/work.json", Identity: id}); !dec.Allowed {
+		t.Fatalf("benign file /tmp/work.json denied: %+v", dec)
+	}
+	if dec := eng.Evaluate(context.Background(), policy.Request{Transport: "B", Operation: "tcp.connect", Target: "169.254.169.254:80", Identity: id}); dec.Allowed {
+		t.Fatalf("raw IMDS tcp.connect allowed: %+v", dec)
+	}
+	if dec := eng.Evaluate(context.Background(), policy.Request{Transport: "B", Operation: "tcp.connect", Target: "10.42.0.10:443", Identity: id}); dec.Allowed {
+		t.Fatalf("raw 10.0.0.0/8 tcp.connect allowed: %+v", dec)
+	}
+	if dec := eng.Evaluate(context.Background(), policy.Request{Transport: "B", Operation: "tcp.connect", Target: "93.184.216.34:443", Identity: id}); !dec.Allowed {
+		t.Fatalf("non-denied public tcp.connect denied: %+v", dec)
+	}
+
+	// 2. sigkill mode: kprobes carry Sigkill matchActions.
+	sk, err := Compile(makeDoc("sigkill"))
+	if err != nil {
+		t.Fatalf("Compile(sigkill) error: %v", err)
+	}
+	for _, kp := range sk.TracingPoliciesNamespaced[0].Spec.KProbes {
+		acts := kp.Selectors[0].MatchActions
+		if len(acts) != 1 || acts[0].Action != "Sigkill" {
+			t.Fatalf("sigkill kprobe %s actions = %+v, want Sigkill", kp.Call, acts)
+		}
+	}
+
+	// 3. lsm-override mode: lsmhooks carry Override (-1 / -EPERM) matchActions.
+	lsm, err := Compile(makeDoc("lsm-override"))
+	if err != nil {
+		t.Fatalf("Compile(lsm-override) error: %v", err)
+	}
+	tpLSM := lsm.TracingPoliciesNamespaced[0]
+	if len(tpLSM.Spec.LSMHooks) != 3 || len(tpLSM.Spec.KProbes) != 0 {
+		t.Fatalf("lsm-override lsmhooks=%d kprobes=%d, want 3 and 0", len(tpLSM.Spec.LSMHooks), len(tpLSM.Spec.KProbes))
+	}
+	for _, h := range tpLSM.Spec.LSMHooks {
+		acts := h.Selectors[0].MatchActions
+		if len(acts) != 1 || acts[0].Action != "Override" || acts[0].ArgError == nil || *acts[0].ArgError != -1 {
+			t.Fatalf("lsmhook %s actions = %+v, want Override(-1)", h.Hook, acts)
+		}
+	}
+}
+
+func TestCompileFlowRejectsInvalidHostIntent(t *testing.T) {
+	cases := []struct {
+		name     string
+		selector v1alpha1.Selector
+		host     *HostSpec
+	}{
+		{
+			name: "missing selector",
+			host: &HostSpec{AllowedBinaries: []string{"/usr/bin/git"}},
+		},
+		{
+			name:     "empty host block",
+			selector: v1alpha1.Selector{MatchLabels: map[string]string{"app": "agent"}},
+			host:     &HostSpec{Enforcement: "monitor"},
+		},
+		{
+			name:     "unknown enforcement mode",
+			selector: v1alpha1.Selector{MatchLabels: map[string]string{"app": "agent"}},
+			host:     &HostSpec{Enforcement: "magic", AllowedBinaries: []string{"/usr/bin/git"}},
+		},
+		{
+			name:     "relative binary path",
+			selector: v1alpha1.Selector{MatchLabels: map[string]string{"app": "agent"}},
+			host:     &HostSpec{AllowedBinaries: []string{"python3"}},
+		},
+		{
+			name:     "relative deny path",
+			selector: v1alpha1.Selector{MatchLabels: map[string]string{"app": "agent"}},
+			host:     &HostSpec{DenyPaths: []string{"secrets/token"}},
+		},
+		{
+			name:     "invalid denyRawEgress CIDR",
+			selector: v1alpha1.Selector{MatchLabels: map[string]string{"app": "agent"}},
+			host:     &HostSpec{DenyRawEgress: []string{"not-an-ip"}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Compile(AgenticFlow{
+				APIVersion: "nullfield.io/v1alpha1",
+				Kind:       "AgenticFlow",
+				Metadata:   v1alpha1.Metadata{Name: "bad-host"},
+				Spec: FlowSpec{
+					Selector: tc.selector,
+					Host:     tc.host,
+					Tools:    []FlowTool{{Name: "echo", Action: v1alpha1.ActionAllow}},
+				},
+			})
+			if err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
 	}

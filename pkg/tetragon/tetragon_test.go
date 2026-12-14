@@ -299,3 +299,23 @@ func TestConsumerObserveCounterfactualAndEnforceTaintOverStream(t *testing.T) {
 		t.Fatalf("reported taints = %+v, want 2 keys (run + principal)", reported)
 	}
 }
+
+func TestDecodeLinuxBinprmAndProcessLSM(t *testing.T) {
+	ndjson := strings.Join([]string{
+		`{"node_name":"node-1","process_kprobe":{"process":{"exec_id":"e1","binary":"/usr/bin/python3","pod":{"namespace":"agents","name":"worker-1","uid":"u-1"}},"function_name":"security_bprm_check","args":[{"linux_binprm_arg":{"path":"/bin/sh"}}]}}`,
+		`{"node_name":"node-1","process_lsm":{"process":{"exec_id":"e2","binary":"/usr/bin/python3","pod":{"namespace":"agents","name":"worker-1","uid":"u-1"}},"function_name":"file_open","args":[{"file_arg":{"mount":"","path":"/var/lib/teleport/bot/id"}}]}}`,
+	}, "\n")
+	evs, err := DecodeNDJSON(strings.NewReader(ndjson))
+	if err != nil {
+		t.Fatalf("DecodeNDJSON: %v", err)
+	}
+	if len(evs) != 2 {
+		t.Fatalf("events = %d, want 2", len(evs))
+	}
+	if evs[0].Request.Transport != "D" || evs[0].Request.Operation != "execve" || evs[0].Request.Target != "/bin/sh" {
+		t.Fatalf("bprm event = %+v, want D/execve//bin/sh", evs[0].Request)
+	}
+	if evs[1].Request.Transport != "C" || evs[1].Request.Operation != "file.open" || evs[1].Request.Target != "/var/lib/teleport/bot/id" {
+		t.Fatalf("lsm event = %+v, want C/file.open//var/lib/teleport/bot/id", evs[1].Request)
+	}
+}

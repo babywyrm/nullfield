@@ -106,14 +106,19 @@ func NewConsumer(cfg Config) *Consumer {
 	req := &tetragonpb.GetEventsRequest{
 		DenyList: []tetragonpb.Filter{{Namespace: denyNS}},
 	}
+	eventSet := []tetragonpb.EventType{
+		tetragonpb.EventTypeProcessExec,
+		tetragonpb.EventTypeProcessKprobe,
+		tetragonpb.EventTypeProcessLSM,
+	}
 	if len(cfg.AllowNamespaces) > 0 {
 		req.AllowList = []tetragonpb.Filter{{
 			Namespace: cfg.AllowNamespaces,
-			EventSet:  []tetragonpb.EventType{tetragonpb.EventTypeProcessExec, tetragonpb.EventTypeProcessKprobe},
+			EventSet:  eventSet,
 		}}
 	} else {
 		req.AllowList = []tetragonpb.Filter{{
-			EventSet: []tetragonpb.EventType{tetragonpb.EventTypeProcessExec, tetragonpb.EventTypeProcessKprobe},
+			EventSet: eventSet,
 		}}
 	}
 

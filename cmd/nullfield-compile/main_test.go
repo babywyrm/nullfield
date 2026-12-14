@@ -31,3 +31,46 @@ spec:
 		t.Fatalf("output missing ToolRegistry:\n%s", text)
 	}
 }
+
+func TestRunCompilesHostGuardsIntoTracingPolicyNamespaced(t *testing.T) {
+	input := strings.NewReader(`
+apiVersion: nullfield.io/v1alpha1
+kind: AgenticFlow
+metadata:
+  name: guarded-agent
+  namespace: agents
+spec:
+  selector:
+    matchLabels:
+      app: guarded-agent
+  host:
+    enforcement: sigkill
+    allowedBinaries:
+      - /usr/local/bin/python3
+    denyPaths:
+      - /var/run/secrets/kubernetes.io/serviceaccount/token
+    denyRawEgress:
+      - 169.254.169.254/32
+  tools:
+    - name: echo
+      action: ALLOW
+`)
+	var out bytes.Buffer
+	if err := run([]string{"nullfield-compile"}, input, &out); err != nil {
+		t.Fatalf("run returned error: %v", err)
+	}
+	text := out.String()
+	for _, want := range []string{
+		"kind: TracingPolicyNamespaced",
+		"apiVersion: cilium.io/v1alpha1",
+		"call: security_bprm_check",
+		"call: security_file_open",
+		"call: tcp_connect",
+		"action: Sigkill",
+		"host-deny-unlisted-exec",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("compiled output missing %q:\n%s", want, text)
+		}
+	}
+}

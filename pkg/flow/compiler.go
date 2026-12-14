@@ -3,6 +3,9 @@ package flow
 import (
 	"bytes"
 	"fmt"
+	"net/netip"
+	"path"
+	"strconv"
 	"strings"
 
 	v1alpha1 "github.com/babywyrm/nullfield/api/v1alpha1"
@@ -10,10 +13,15 @@ import (
 )
 
 const (
-	KindAgenticFlow     = "AgenticFlow"
-	KindNullfieldPolicy = "NullfieldPolicy"
-	KindToolRegistry    = "ToolRegistry"
-	DefaultMCPMethod    = "tools/call"
+	KindAgenticFlow             = "AgenticFlow"
+	KindNullfieldPolicy         = "NullfieldPolicy"
+	KindToolRegistry            = "ToolRegistry"
+	KindTracingPolicyNamespaced = "TracingPolicyNamespaced"
+	DefaultMCPMethod            = "tools/call"
+
+	HostEnforcementMonitor     = "monitor"
+	HostEnforcementSigkill     = "sigkill"
+	HostEnforcementLSMOverride = "lsm-override"
 )
 
 // AgenticFlow is a higher-level intent document for one agentic path.
@@ -32,6 +40,7 @@ type FlowSpec struct {
 	RequireIdentity   *bool                     `json:"requireIdentity,omitempty" yaml:"requireIdentity,omitempty"`
 	Network           *NetworkSpec              `json:"network,omitempty" yaml:"network,omitempty"`
 	Mesh              *MeshSpec                 `json:"mesh,omitempty" yaml:"mesh,omitempty"`
+	Host              *HostSpec                 `json:"host,omitempty" yaml:"host,omitempty"`
 	GeneratedControls *GeneratedControlsSpec    `json:"generatedControls,omitempty" yaml:"generatedControls,omitempty"`
 	Credentials       []FlowCredential          `json:"credentials,omitempty" yaml:"credentials,omitempty"`
 	Identity          *v1alpha1.IdentityConfig  `json:"identity,omitempty" yaml:"identity,omitempty"`
@@ -44,6 +53,17 @@ type FlowSpec struct {
 type GeneratedControlsSpec struct {
 	Mode  string   `json:"mode,omitempty" yaml:"mode,omitempty"`
 	Apply []string `json:"apply,omitempty" yaml:"apply,omitempty"`
+}
+
+// HostSpec declares kernel-level execution, filesystem, and raw socket bounds
+// for pods matching spec.selector. Compile translates HostSpec into both a
+// Cilium Tetragon TracingPolicyNamespaced CR and Transport B/C/D rules on the
+// compiled NullfieldPolicy so nullfield-tetragon taints pod/run posture.
+type HostSpec struct {
+	Enforcement     string   `json:"enforcement,omitempty" yaml:"enforcement,omitempty"`
+	AllowedBinaries []string `json:"allowedBinaries,omitempty" yaml:"allowedBinaries,omitempty"`
+	DenyPaths       []string `json:"denyPaths,omitempty" yaml:"denyPaths,omitempty"`
+	DenyRawEgress   []string `json:"denyRawEgress,omitempty" yaml:"denyRawEgress,omitempty"`
 }
 
 type NetworkSpec struct {
@@ -132,6 +152,54 @@ type Artifacts struct {
 	CiliumNetworkPolicies       []CiliumNetworkPolicy
 	LinkerdServers              []LinkerdServer
 	LinkerdServerAuthorizations []LinkerdServerAuthorization
+	TracingPoliciesNamespaced   []TracingPolicyNamespaced
+}
+
+type TracingPolicyNamespaced struct {
+	APIVersion string                      `json:"apiVersion" yaml:"apiVersion"`
+	Kind       string                      `json:"kind" yaml:"kind"`
+	Metadata   v1alpha1.Metadata           `json:"metadata" yaml:"metadata"`
+	Spec       TracingPolicyNamespacedSpec `json:"spec" yaml:"spec"`
+}
+
+type TracingPolicyNamespacedSpec struct {
+	PodSelector v1alpha1.Selector `json:"podSelector" yaml:"podSelector"`
+	KProbes     []TetragonKProbe  `json:"kprobes,omitempty" yaml:"kprobes,omitempty"`
+	LSMHooks    []TetragonLSMHook `json:"lsmhooks,omitempty" yaml:"lsmhooks,omitempty"`
+}
+
+type TetragonKProbe struct {
+	Call      string             `json:"call" yaml:"call"`
+	Syscall   bool               `json:"syscall" yaml:"syscall"`
+	Args      []TetragonArg      `json:"args,omitempty" yaml:"args,omitempty"`
+	Selectors []TetragonSelector `json:"selectors,omitempty" yaml:"selectors,omitempty"`
+}
+
+type TetragonLSMHook struct {
+	Hook      string             `json:"hook" yaml:"hook"`
+	Args      []TetragonArg      `json:"args,omitempty" yaml:"args,omitempty"`
+	Selectors []TetragonSelector `json:"selectors,omitempty" yaml:"selectors,omitempty"`
+}
+
+type TetragonArg struct {
+	Index int    `json:"index" yaml:"index"`
+	Type  string `json:"type" yaml:"type"`
+}
+
+type TetragonSelector struct {
+	MatchArgs    []TetragonMatchArg `json:"matchArgs,omitempty" yaml:"matchArgs,omitempty"`
+	MatchActions []TetragonAction   `json:"matchActions,omitempty" yaml:"matchActions,omitempty"`
+}
+
+type TetragonMatchArg struct {
+	Index    int      `json:"index" yaml:"index"`
+	Operator string   `json:"operator" yaml:"operator"`
+	Values   []string `json:"values" yaml:"values"`
+}
+
+type TetragonAction struct {
+	Action   string `json:"action" yaml:"action"`
+	ArgError *int   `json:"argError,omitempty" yaml:"argError,omitempty"`
 }
 
 type NetworkPolicy struct {
@@ -324,6 +392,11 @@ func MarshalArtifactsYAML(artifacts Artifacts) ([]byte, error) {
 			return nil, err
 		}
 	}
+	for _, tp := range artifacts.TracingPoliciesNamespaced {
+		if err := enc.Encode(tp); err != nil {
+			return nil, err
+		}
+	}
 	if err := enc.Close(); err != nil {
 		return nil, err
 	}
@@ -344,7 +417,8 @@ func Compile(doc AgenticFlow) (Artifacts, error) {
 	metadata := doc.Metadata
 	metadata.Labels = mergeLabels(metadata.Labels, flowLabels(doc.Spec))
 
-	rules := make([]v1alpha1.Rule, 0, len(doc.Spec.Tools)+1)
+	rules := make([]v1alpha1.Rule, 0, len(doc.Spec.Tools)+8)
+	rules = append(rules, compileHostPolicyRules(doc.Spec.Host)...)
 	tools := make([]v1alpha1.ToolRegistryEntry, 0, len(doc.Spec.Tools))
 	credentials, err := credentialMap(doc.Spec.Credentials)
 	if err != nil {
@@ -433,6 +507,7 @@ func Compile(doc AgenticFlow) (Artifacts, error) {
 		CiliumNetworkPolicies:       compileCiliumNetworkPolicies(doc, metadata),
 		LinkerdServers:              compileLinkerdServers(doc, metadata),
 		LinkerdServerAuthorizations: compileLinkerdServerAuthorizations(doc, metadata),
+		TracingPoliciesNamespaced:   compileTracingPoliciesNamespaced(doc, metadata),
 	}, nil
 }
 
@@ -506,7 +581,59 @@ func validateExplicitControlIntent(spec FlowSpec) error {
 		}
 	}
 
+	if spec.Host != nil {
+		if err := validateHostSpec(spec.Selector, spec.Host); err != nil {
+			return err
+		}
+	}
+
 	return nil
+}
+
+func validateHostSpec(selector v1alpha1.Selector, host *HostSpec) error {
+	if len(selector.MatchLabels) == 0 {
+		return fmt.Errorf("spec.selector.matchLabels is required when spec.host is declared")
+	}
+	if len(host.AllowedBinaries) == 0 && len(host.DenyPaths) == 0 && len(host.DenyRawEgress) == 0 {
+		return fmt.Errorf("spec.host must declare at least one of allowedBinaries, denyPaths, or denyRawEgress")
+	}
+	switch defaultString(host.Enforcement, HostEnforcementMonitor) {
+	case HostEnforcementMonitor, HostEnforcementSigkill, HostEnforcementLSMOverride:
+	default:
+		return fmt.Errorf("spec.host.enforcement must be %q, %q, or %q", HostEnforcementMonitor, HostEnforcementSigkill, HostEnforcementLSMOverride)
+	}
+	for _, b := range host.AllowedBinaries {
+		if b == "" || !strings.HasPrefix(b, "/") || b == "/" || path.Clean(b) != b || strings.ContainsAny(b, "*? \t\r\n") {
+			return fmt.Errorf("spec.host.allowedBinaries entry %q must be a clean absolute binary path", b)
+		}
+	}
+	for _, p := range host.DenyPaths {
+		if p == "" || !strings.HasPrefix(p, "/") || p == "/" || strings.ContainsAny(p, "*? \t\r\n") {
+			return fmt.Errorf("spec.host.denyPaths entry %q must be an absolute path or prefix", p)
+		}
+	}
+	for _, raw := range host.DenyRawEgress {
+		if _, err := normalizeCIDR(raw); err != nil {
+			return fmt.Errorf("spec.host.denyRawEgress entry %q must be a valid IP or CIDR: %w", raw, err)
+		}
+	}
+	return nil
+}
+
+func normalizeCIDR(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", fmt.Errorf("empty CIDR")
+	}
+	if pfx, err := netip.ParsePrefix(s); err == nil {
+		return pfx.Masked().String(), nil
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return "", err
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()).String(), nil
 }
 
 func validateGeneratedControls(spec *GeneratedControlsSpec) error {
@@ -537,7 +664,7 @@ func validateGeneratedControls(spec *GeneratedControlsSpec) error {
 
 func allowedGeneratedControlKind(kind string) bool {
 	switch kind {
-	case "NetworkPolicy", "AuthorizationPolicy", "CiliumNetworkPolicy", "Server", "ServerAuthorization":
+	case "NetworkPolicy", "AuthorizationPolicy", "CiliumNetworkPolicy", "Server", "ServerAuthorization", KindTracingPolicyNamespaced:
 		return true
 	default:
 		return false
@@ -721,6 +848,193 @@ func compileLinkerdServerAuthorizations(doc AgenticFlow, metadata v1alpha1.Metad
 		})
 	}
 	return authz
+}
+
+func compileTracingPoliciesNamespaced(doc AgenticFlow, metadata v1alpha1.Metadata) []TracingPolicyNamespaced {
+	host := doc.Spec.Host
+	if host == nil {
+		return nil
+	}
+	mode := defaultString(host.Enforcement, HostEnforcementMonitor)
+	cidrs := make([]string, 0, len(host.DenyRawEgress))
+	for _, raw := range host.DenyRawEgress {
+		if c, err := normalizeCIDR(raw); err == nil {
+			cidrs = append(cidrs, c)
+		}
+	}
+
+	tp := TracingPolicyNamespaced{
+		APIVersion: "cilium.io/v1alpha1",
+		Kind:       KindTracingPolicyNamespaced,
+		Metadata:   namedMetadata(metadata, metadata.Name+"-host"),
+		Spec: TracingPolicyNamespacedSpec{
+			PodSelector: v1alpha1.Selector{MatchLabels: cloneStringMap(doc.Spec.Selector.MatchLabels)},
+		},
+	}
+
+	if mode == HostEnforcementLSMOverride {
+		errPerm := -1
+		acts := []TetragonAction{{Action: "Override", ArgError: &errPerm}}
+		if len(host.AllowedBinaries) > 0 {
+			tp.Spec.LSMHooks = append(tp.Spec.LSMHooks, TetragonLSMHook{
+				Hook: "bprm_check_security",
+				Args: []TetragonArg{{Index: 0, Type: "linux_binprm"}},
+				Selectors: []TetragonSelector{{
+					MatchArgs:    []TetragonMatchArg{{Index: 0, Operator: "NotEqual", Values: append([]string(nil), host.AllowedBinaries...)}},
+					MatchActions: acts,
+				}},
+			})
+		}
+		if len(host.DenyPaths) > 0 {
+			tp.Spec.LSMHooks = append(tp.Spec.LSMHooks, TetragonLSMHook{
+				Hook: "file_open",
+				Args: []TetragonArg{{Index: 0, Type: "file"}},
+				Selectors: []TetragonSelector{{
+					MatchArgs:    []TetragonMatchArg{{Index: 0, Operator: "Prefix", Values: append([]string(nil), host.DenyPaths...)}},
+					MatchActions: acts,
+				}},
+			})
+		}
+		if len(cidrs) > 0 {
+			tp.Spec.LSMHooks = append(tp.Spec.LSMHooks, TetragonLSMHook{
+				Hook: "socket_connect",
+				Args: []TetragonArg{{Index: 0, Type: "sock"}, {Index: 1, Type: "sockaddr"}},
+				Selectors: []TetragonSelector{{
+					MatchArgs:    []TetragonMatchArg{{Index: 1, Operator: "DAddr", Values: cidrs}},
+					MatchActions: acts,
+				}},
+			})
+		}
+		return []TracingPolicyNamespaced{tp}
+	}
+
+	var acts []TetragonAction
+	if mode == HostEnforcementSigkill {
+		acts = []TetragonAction{{Action: "Sigkill"}}
+	}
+	if len(host.AllowedBinaries) > 0 {
+		tp.Spec.KProbes = append(tp.Spec.KProbes, TetragonKProbe{
+			Call:    "security_bprm_check",
+			Syscall: false,
+			Args:    []TetragonArg{{Index: 0, Type: "linux_binprm"}},
+			Selectors: []TetragonSelector{{
+				MatchArgs:    []TetragonMatchArg{{Index: 0, Operator: "NotEqual", Values: append([]string(nil), host.AllowedBinaries...)}},
+				MatchActions: acts,
+			}},
+		})
+	}
+	if len(host.DenyPaths) > 0 {
+		tp.Spec.KProbes = append(tp.Spec.KProbes, TetragonKProbe{
+			Call:    "security_file_open",
+			Syscall: false,
+			Args:    []TetragonArg{{Index: 0, Type: "file"}},
+			Selectors: []TetragonSelector{{
+				MatchArgs:    []TetragonMatchArg{{Index: 0, Operator: "Prefix", Values: append([]string(nil), host.DenyPaths...)}},
+				MatchActions: acts,
+			}},
+		})
+	}
+	if len(cidrs) > 0 {
+		tp.Spec.KProbes = append(tp.Spec.KProbes, TetragonKProbe{
+			Call:    "tcp_connect",
+			Syscall: false,
+			Args:    []TetragonArg{{Index: 0, Type: "sock"}},
+			Selectors: []TetragonSelector{{
+				MatchArgs:    []TetragonMatchArg{{Index: 0, Operator: "DAddr", Values: cidrs}},
+				MatchActions: acts,
+			}},
+		})
+	}
+	return []TracingPolicyNamespaced{tp}
+}
+
+func compileHostPolicyRules(host *HostSpec) []v1alpha1.Rule {
+	if host == nil {
+		return nil
+	}
+	var rules []v1alpha1.Rule
+
+	if len(host.AllowedBinaries) > 0 {
+		listLiteral := celStringList(host.AllowedBinaries)
+		rules = append(rules,
+			v1alpha1.Rule{
+				ID:            "host-deny-unlisted-exec",
+				Action:        v1alpha1.ActionDeny,
+				CELExpression: fmt.Sprintf(`request.transport == "D" && !(request.target in %s)`, listLiteral),
+				Reason:        "host binary execution is not in spec.host.allowedBinaries",
+			},
+			v1alpha1.Rule{
+				ID:            "host-allow-listed-exec",
+				Action:        v1alpha1.ActionAllow,
+				CELExpression: fmt.Sprintf(`request.transport == "D" && request.target in %s`, listLiteral),
+			},
+		)
+	} else {
+		rules = append(rules, v1alpha1.Rule{
+			ID:            "host-allow-exec",
+			Action:        v1alpha1.ActionAllow,
+			CELExpression: `request.transport == "D"`,
+		})
+	}
+
+	if len(host.DenyPaths) > 0 {
+		clauses := make([]string, 0, len(host.DenyPaths))
+		for _, p := range host.DenyPaths {
+			clean := strings.TrimRight(p, "/")
+			if strings.HasSuffix(p, "/") {
+				clauses = append(clauses, fmt.Sprintf(`request.target.startsWith(%s)`, strconv.Quote(clean+"/")))
+			} else {
+				clauses = append(clauses, fmt.Sprintf(`(request.target == %s || request.target.startsWith(%s))`, strconv.Quote(clean), strconv.Quote(clean+"/")))
+			}
+		}
+		rules = append(rules,
+			v1alpha1.Rule{
+				ID:            "host-deny-paths",
+				Action:        v1alpha1.ActionDeny,
+				CELExpression: fmt.Sprintf(`request.transport == "C" && (%s)`, strings.Join(clauses, " || ")),
+				Reason:        "host file access matches spec.host.denyPaths",
+			},
+			v1alpha1.Rule{
+				ID:            "host-allow-other-paths",
+				Action:        v1alpha1.ActionAllow,
+				CELExpression: `request.transport == "C"`,
+			},
+		)
+	}
+
+	if len(host.DenyRawEgress) > 0 {
+		clauses := make([]string, 0, len(host.DenyRawEgress))
+		for _, raw := range host.DenyRawEgress {
+			if c, err := normalizeCIDR(raw); err == nil {
+				clauses = append(clauses, fmt.Sprintf(`cidr(%s).containsIP(request.target_ip)`, strconv.Quote(c)))
+			}
+		}
+		if len(clauses) > 0 {
+			rules = append(rules,
+				v1alpha1.Rule{
+					ID:            "host-deny-raw-egress",
+					Action:        v1alpha1.ActionDeny,
+					CELExpression: fmt.Sprintf(`request.transport == "B" && isIP(request.target_ip) && (%s)`, strings.Join(clauses, " || ")),
+					Reason:        "raw socket egress matches spec.host.denyRawEgress",
+				},
+				v1alpha1.Rule{
+					ID:            "host-allow-other-egress",
+					Action:        v1alpha1.ActionAllow,
+					CELExpression: `request.transport == "B"`,
+				},
+			)
+		}
+	}
+
+	return rules
+}
+
+func celStringList(items []string) string {
+	quoted := make([]string, 0, len(items))
+	for _, item := range items {
+		quoted = append(quoted, strconv.Quote(item))
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
 func ensureScopeRequest(scope *v1alpha1.ScopeConfig) *v1alpha1.ScopeConfig {

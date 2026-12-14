@@ -49,6 +49,7 @@ type GetEventsRequest struct {
 type GetEventsResponse struct {
 	ProcessExec   *ProcessExec
 	ProcessKprobe *ProcessKprobe
+	ProcessLSM    *ProcessKprobe
 	NodeName      string
 }
 
@@ -93,14 +94,20 @@ type Container struct {
 }
 
 type KprobeArgument struct {
-	StringArg   string
-	IntArg      int32
-	HasIntArg   bool
-	PathArg     *KprobePath
-	FileArg     *KprobeFile
-	SockArg     *KprobeSock
-	SockaddrArg *KprobeSockaddr
-	Label       string
+	StringArg      string
+	IntArg         int32
+	HasIntArg      bool
+	PathArg        *KprobePath
+	FileArg        *KprobeFile
+	SockArg        *KprobeSock
+	LinuxBinprmArg *KprobeLinuxBinprm
+	SockaddrArg    *KprobeSockaddr
+	Label          string
+}
+
+type KprobeLinuxBinprm struct {
+	Path  string
+	Flags string
 }
 
 type KprobePath struct {
@@ -297,6 +304,9 @@ func MarshalGetEventsResponse(resp *GetEventsResponse) []byte {
 	if resp.ProcessKprobe != nil {
 		b = appendBytesField(b, 9, marshalProcessKprobe(resp.ProcessKprobe))
 	}
+	if resp.ProcessLSM != nil {
+		b = appendBytesField(b, 28, marshalProcessKprobe(resp.ProcessLSM))
+	}
 	if resp.NodeName != "" {
 		b = appendStringField(b, 1000, resp.NodeName)
 	}
@@ -479,6 +489,16 @@ func marshalKprobeArg(a KprobeArgument) []byte {
 		}
 		b = appendBytesField(b, 30, sab)
 	}
+	if a.LinuxBinprmArg != nil {
+		var lbb []byte
+		if a.LinuxBinprmArg.Path != "" {
+			lbb = appendStringField(lbb, 1, a.LinuxBinprmArg.Path)
+		}
+		if a.LinuxBinprmArg.Flags != "" {
+			lbb = appendStringField(lbb, 2, a.LinuxBinprmArg.Flags)
+		}
+		b = appendBytesField(b, 26, lbb)
+	}
 	if a.Label != "" {
 		b = appendStringField(b, 18, a.Label)
 	}
@@ -516,6 +536,17 @@ func UnmarshalGetEventsResponse(b []byte) (*GetEventsResponse, error) {
 				return nil, err
 			}
 			out.ProcessKprobe = pk
+		case num == 28 && typ == protowire.BytesType:
+			raw, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			b = b[m:]
+			pl, err := unmarshalProcessKprobe(raw)
+			if err != nil {
+				return nil, err
+			}
+			out.ProcessLSM = pl
 		case num == 1000 && typ == protowire.BytesType:
 			s, m := protowire.ConsumeString(b)
 			if m < 0 {
@@ -920,6 +951,17 @@ func unmarshalKprobeArg(b []byte) (KprobeArgument, error) {
 			}
 			b = b[m:]
 			a.Label = s
+		case num == 26 && typ == protowire.BytesType:
+			raw, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return a, protowire.ParseError(m)
+			}
+			b = b[m:]
+			lb, err := unmarshalLinuxBinprm(raw)
+			if err != nil {
+				return a, err
+			}
+			a.LinuxBinprmArg = lb
 		case num == 30 && typ == protowire.BytesType:
 			raw, m := protowire.ConsumeBytes(b)
 			if m < 0 {
@@ -980,6 +1022,40 @@ func unmarshalPathLike(b []byte) (mount, path, flags string, err error) {
 		}
 	}
 	return mount, path, flags, nil
+}
+
+func unmarshalLinuxBinprm(b []byte) (*KprobeLinuxBinprm, error) {
+	out := &KprobeLinuxBinprm{}
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return nil, protowire.ParseError(n)
+		}
+		b = b[n:]
+		switch {
+		case num == 1 && typ == protowire.BytesType:
+			s, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			b = b[m:]
+			out.Path = s
+		case num == 2 && typ == protowire.BytesType:
+			s, m := protowire.ConsumeString(b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			b = b[m:]
+			out.Flags = s
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			b = b[m:]
+		}
+	}
+	return out, nil
 }
 
 func unmarshalSock(b []byte) (*KprobeSock, error) {

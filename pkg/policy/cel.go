@@ -2,9 +2,12 @@ package policy
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"sync"
 
 	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/ext"
 )
 
 // celCostLimit bounds one evaluation. Expressions are operator-written but
@@ -13,7 +16,10 @@ import (
 const celCostLimit = 1_000_000
 
 var celEnv = sync.OnceValues(func() (*cel.Env, error) {
-	return cel.NewEnv(cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)))
+	return cel.NewEnv(
+		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
+		ext.Network(),
+	)
 })
 
 func compileCEL(expr string) (cel.Program, error) {
@@ -41,6 +47,7 @@ func celInput(req Request) map[string]any {
 		"arguments": nonNilMap(req.Arguments),
 		"transport": req.Transport,
 		"target":    req.Target,
+		"target_ip": parseTargetIP(req.Target),
 		"operation": req.Operation,
 	}
 	if id := req.Identity; id != nil {
@@ -90,6 +97,21 @@ func nonNilMap(m map[string]any) map[string]any {
 		return map[string]any{}
 	}
 	return m
+}
+
+func parseTargetIP(target string) string {
+	if target == "" {
+		return ""
+	}
+	host := target
+	if h, _, err := net.SplitHostPort(target); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return ""
+	}
+	return addr.Unmap().String()
 }
 
 // evalCEL reports whether the expression matched. An error means it could not

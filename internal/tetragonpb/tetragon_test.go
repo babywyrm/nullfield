@@ -100,7 +100,13 @@ func TestGetEventsResponseWireRoundTripAndUnknownFields(t *testing.T) {
 				{IntArg: 0, HasIntArg: true},
 				{SockArg: &KprobeSock{Family: "AF_INET", DAddr: "169.254.169.254", DPort: 80}},
 				{SockaddrArg: &KprobeSockaddr{Family: "AF_INET", Addr: "10.0.0.1", Port: 443}},
+				{LinuxBinprmArg: &KprobeLinuxBinprm{Path: "/bin/sh", Flags: "0"}},
 			},
+		},
+		ProcessLSM: &ProcessKprobe{
+			Process:      &Process{Binary: "/usr/bin/python3", Pod: &Pod{Namespace: "agents", Name: "runner-1", UID: "u-1"}},
+			FunctionName: "bprm_check_security",
+			Args:         []KprobeArgument{{LinuxBinprmArg: &KprobeLinuxBinprm{Path: "/bin/dash"}}},
 		},
 	}
 	gotKprobe, err := UnmarshalGetEventsResponse(MarshalGetEventsResponse(kprobeResp))
