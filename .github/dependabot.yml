@@ -44,10 +44,11 @@ updates:
       # the remaining direct dependencies are unrelated to one another.
 
   - package-ecosystem: docker
-    # One entry covers all five root Dockerfiles: Dependabot's docker fetcher
+    # One entry covers all seven root Dockerfiles: Dependabot's docker fetcher
     # matches any filename containing "dockerfile" case-insensitively, so
-    # Dockerfile.controller, Dockerfile.extauthz, Dockerfile.injector and
-    # Dockerfile.prebuilt are all picked up alongside Dockerfile.
+    # Dockerfile.controller, Dockerfile.extauthz, Dockerfile.extproc,
+    # Dockerfile.tetragon, Dockerfile.injector and Dockerfile.prebuilt are all
+    # picked up alongside Dockerfile.
     #
     # It also reads image references out of YAML, so the deploy manifests and
     # demo workloads are in scope. Expect no PRs for the ghcr.io/babywyrm

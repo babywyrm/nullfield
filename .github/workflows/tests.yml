@@ -36,8 +36,11 @@ jobs:
           go-version: ${{ matrix.go-version }}
           cache: true
 
-      - name: Build
-        run: make build
+      - name: Build all binaries
+        run: make build-all
+
+      - name: Vet
+        run: go vet ./...
 
       - name: Test (verbose)
         run: go test -v -race ./...
