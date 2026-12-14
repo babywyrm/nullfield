@@ -132,6 +132,9 @@ func main() {
 		logger.Warn("in-cluster kube config unavailable; pod SA resolution disabled", "error", err)
 	}
 
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
 	var onTaint func(context.Context, posture.Record)
 	if ctrlAddr != "" {
 		ctrlOpts, err := posture.ClientOptionsFromEnv("NULLFIELD_CONTROLLER", logger)
@@ -139,25 +142,16 @@ func main() {
 			logger.Error("controller TLS", "error", err)
 			os.Exit(1)
 		}
-		rep, err := posture.NewReporter(ctrlAddr, ctrlOpts)
+		var closeCtrl func()
+		onTaint, closeCtrl, err = connectControllerPosture(ctx, ctrlAddr, localStore, ctrlOpts, logger)
 		if err != nil {
-			logger.Error("controller reporter", "addr", ctrlAddr, "error", err)
+			logger.Error("controller posture sync", "addr", ctrlAddr, "error", err)
 			os.Exit(1)
 		}
-		defer rep.Close()
-		onTaint = func(c context.Context, r posture.Record) {
-			rc, cancel := context.WithTimeout(c, 3*time.Second)
-			defer cancel()
-			if err := rep.ReportTaint(rc, r); err != nil {
-				logger.Warn("report taint failed", "key", r.Key, "error", err)
-			}
-		}
+		defer closeCtrl()
 	} else if mode == tetragon.ModeEnforce {
 		logger.Warn("enforce mode without NULLFIELD_CONTROLLER_ADDR; taints stay local to this process")
 	}
-
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
 
 	go func() {
 		ticker := time.NewTicker(time.Minute)
@@ -234,4 +228,35 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+// connectControllerPosture pairs ReportTaint with a WatchTaints Mirror onto
+// localStore so operator clears via /admin/posture/{key} also clear node-local
+// deduplication state, allowing subsequent violations inside the original TTL
+// to re-taint immediately.
+func connectControllerPosture(
+	ctx context.Context,
+	ctrlAddr string,
+	localStore *posture.Store,
+	opts posture.ClientOptions,
+	logger *slog.Logger,
+) (func(context.Context, posture.Record), func(), error) {
+	rep, err := posture.NewReporter(ctrlAddr, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	mirror, err := posture.NewMirror(ctrlAddr, localStore, opts)
+	if err != nil {
+		_ = rep.Close()
+		return nil, nil, err
+	}
+	go mirror.Run(ctx)
+	onTaint := func(c context.Context, r posture.Record) {
+		rc, cancel := context.WithTimeout(c, 3*time.Second)
+		defer cancel()
+		if err := rep.ReportTaint(rc, r); err != nil {
+			logger.Warn("report taint failed", "key", r.Key, "error", err)
+		}
+	}
+	return onTaint, func() { _ = rep.Close() }, nil
 }

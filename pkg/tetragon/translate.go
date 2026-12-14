@@ -51,7 +51,7 @@ func TranslateResponse(resp *tetragonpb.GetEventsResponse) (*TranslatedEvent, bo
 func translateExec(node string, pe *tetragonpb.ProcessExec) (*TranslatedEvent, bool) {
 	proc := pe.Process
 	pod, ok := validPod(proc)
-	if !ok {
+	if !ok || isRuntimeInit(proc, pe.Parent) {
 		return nil, false
 	}
 	args := baseArgs(proc, pod, pe.Parent)
@@ -158,10 +158,34 @@ func validPod(proc *tetragonpb.Process) (*tetragonpb.Pod, bool) {
 	return proc.Pod, true
 }
 
+// isRuntimeInit identifies runc/crun's CVE-2019-5736 memfd self-clone
+// (/proc/self/fd/<n> "init") executed after joining a container cgroup and
+// before execve of the container process. Workload-spawned memfd execs have a
+// non-runtime parent and are intentionally preserved.
+func isRuntimeInit(proc, parent *tetragonpb.Process) bool {
+	if proc == nil || parent == nil {
+		return false
+	}
+	if !strings.HasPrefix(proc.Binary, "/proc/self/fd/") || proc.Arguments != "init" {
+		return false
+	}
+	switch path.Base(parent.Binary) {
+	case "runc", "crun":
+		return true
+	default:
+		return false
+	}
+}
+
 func baseArgs(proc *tetragonpb.Process, pod *tetragonpb.Pod, parent *tetragonpb.Process) map[string]any {
+	podLabels := make(map[string]any, len(pod.PodLabels))
+	for k, v := range pod.PodLabels {
+		podLabels[k] = v
+	}
 	args := map[string]any{
-		"namespace": pod.Namespace,
-		"pod_name":  pod.Name,
+		"namespace":  pod.Namespace,
+		"pod_name":   pod.Name,
+		"pod_labels": podLabels,
 	}
 	if pod.UID != "" {
 		args["pod_uid"] = pod.UID

@@ -3,8 +3,10 @@ package flow
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"net/netip"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -187,8 +189,15 @@ type TetragonArg struct {
 }
 
 type TetragonSelector struct {
-	MatchArgs    []TetragonMatchArg `json:"matchArgs,omitempty" yaml:"matchArgs,omitempty"`
-	MatchActions []TetragonAction   `json:"matchActions,omitempty" yaml:"matchActions,omitempty"`
+	MatchNamespaces []TetragonMatchNamespace `json:"matchNamespaces,omitempty" yaml:"matchNamespaces,omitempty"`
+	MatchArgs       []TetragonMatchArg       `json:"matchArgs,omitempty" yaml:"matchArgs,omitempty"`
+	MatchActions    []TetragonAction         `json:"matchActions,omitempty" yaml:"matchActions,omitempty"`
+}
+
+type TetragonMatchNamespace struct {
+	Namespace string   `json:"namespace" yaml:"namespace"`
+	Operator  string   `json:"operator" yaml:"operator"`
+	Values    []string `json:"values" yaml:"values"`
 }
 
 type TetragonMatchArg struct {
@@ -418,7 +427,7 @@ func Compile(doc AgenticFlow) (Artifacts, error) {
 	metadata.Labels = mergeLabels(metadata.Labels, flowLabels(doc.Spec))
 
 	rules := make([]v1alpha1.Rule, 0, len(doc.Spec.Tools)+8)
-	rules = append(rules, compileHostPolicyRules(doc.Spec.Host)...)
+	rules = append(rules, compileHostPolicyRules(doc.Spec.Selector, doc.Spec.Host)...)
 	tools := make([]v1alpha1.ToolRegistryEntry, 0, len(doc.Spec.Tools))
 	credentials, err := credentialMap(doc.Spec.Credentials)
 	if err != nil {
@@ -872,6 +881,12 @@ func compileTracingPoliciesNamespaced(doc AgenticFlow, metadata v1alpha1.Metadat
 		},
 	}
 
+	podPIDNS := []TetragonMatchNamespace{{
+		Namespace: "Pid",
+		Operator:  "NotIn",
+		Values:    []string{"host_ns"},
+	}}
+
 	if mode == HostEnforcementLSMOverride {
 		errPerm := -1
 		acts := []TetragonAction{{Action: "Override", ArgError: &errPerm}}
@@ -880,8 +895,9 @@ func compileTracingPoliciesNamespaced(doc AgenticFlow, metadata v1alpha1.Metadat
 				Hook: "bprm_check_security",
 				Args: []TetragonArg{{Index: 0, Type: "linux_binprm"}},
 				Selectors: []TetragonSelector{{
-					MatchArgs:    []TetragonMatchArg{{Index: 0, Operator: "NotEqual", Values: append([]string(nil), host.AllowedBinaries...)}},
-					MatchActions: acts,
+					MatchNamespaces: podPIDNS,
+					MatchArgs:       []TetragonMatchArg{{Index: 0, Operator: "NotEqual", Values: append([]string(nil), host.AllowedBinaries...)}},
+					MatchActions:    acts,
 				}},
 			})
 		}
@@ -890,8 +906,9 @@ func compileTracingPoliciesNamespaced(doc AgenticFlow, metadata v1alpha1.Metadat
 				Hook: "file_open",
 				Args: []TetragonArg{{Index: 0, Type: "file"}},
 				Selectors: []TetragonSelector{{
-					MatchArgs:    []TetragonMatchArg{{Index: 0, Operator: "Prefix", Values: append([]string(nil), host.DenyPaths...)}},
-					MatchActions: acts,
+					MatchNamespaces: podPIDNS,
+					MatchArgs:       []TetragonMatchArg{{Index: 0, Operator: "Prefix", Values: append([]string(nil), host.DenyPaths...)}},
+					MatchActions:    acts,
 				}},
 			})
 		}
@@ -900,8 +917,9 @@ func compileTracingPoliciesNamespaced(doc AgenticFlow, metadata v1alpha1.Metadat
 				Hook: "socket_connect",
 				Args: []TetragonArg{{Index: 0, Type: "sock"}, {Index: 1, Type: "sockaddr"}},
 				Selectors: []TetragonSelector{{
-					MatchArgs:    []TetragonMatchArg{{Index: 1, Operator: "DAddr", Values: cidrs}},
-					MatchActions: acts,
+					MatchNamespaces: podPIDNS,
+					MatchArgs:       []TetragonMatchArg{{Index: 1, Operator: "DAddr", Values: cidrs}},
+					MatchActions:    acts,
 				}},
 			})
 		}
@@ -918,8 +936,9 @@ func compileTracingPoliciesNamespaced(doc AgenticFlow, metadata v1alpha1.Metadat
 			Syscall: false,
 			Args:    []TetragonArg{{Index: 0, Type: "linux_binprm"}},
 			Selectors: []TetragonSelector{{
-				MatchArgs:    []TetragonMatchArg{{Index: 0, Operator: "NotEqual", Values: append([]string(nil), host.AllowedBinaries...)}},
-				MatchActions: acts,
+				MatchNamespaces: podPIDNS,
+				MatchArgs:       []TetragonMatchArg{{Index: 0, Operator: "NotEqual", Values: append([]string(nil), host.AllowedBinaries...)}},
+				MatchActions:    acts,
 			}},
 		})
 	}
@@ -929,8 +948,9 @@ func compileTracingPoliciesNamespaced(doc AgenticFlow, metadata v1alpha1.Metadat
 			Syscall: false,
 			Args:    []TetragonArg{{Index: 0, Type: "file"}},
 			Selectors: []TetragonSelector{{
-				MatchArgs:    []TetragonMatchArg{{Index: 0, Operator: "Prefix", Values: append([]string(nil), host.DenyPaths...)}},
-				MatchActions: acts,
+				MatchNamespaces: podPIDNS,
+				MatchArgs:       []TetragonMatchArg{{Index: 0, Operator: "Prefix", Values: append([]string(nil), host.DenyPaths...)}},
+				MatchActions:    acts,
 			}},
 		})
 	}
@@ -940,18 +960,20 @@ func compileTracingPoliciesNamespaced(doc AgenticFlow, metadata v1alpha1.Metadat
 			Syscall: false,
 			Args:    []TetragonArg{{Index: 0, Type: "sock"}},
 			Selectors: []TetragonSelector{{
-				MatchArgs:    []TetragonMatchArg{{Index: 0, Operator: "DAddr", Values: cidrs}},
-				MatchActions: acts,
+				MatchNamespaces: podPIDNS,
+				MatchArgs:       []TetragonMatchArg{{Index: 0, Operator: "DAddr", Values: cidrs}},
+				MatchActions:    acts,
 			}},
 		})
 	}
 	return []TracingPolicyNamespaced{tp}
 }
 
-func compileHostPolicyRules(host *HostSpec) []v1alpha1.Rule {
+func compileHostPolicyRules(selector v1alpha1.Selector, host *HostSpec) []v1alpha1.Rule {
 	if host == nil {
 		return nil
 	}
+	podMatch := celPodSelectorGuard(selector)
 	var rules []v1alpha1.Rule
 
 	if len(host.AllowedBinaries) > 0 {
@@ -960,20 +982,20 @@ func compileHostPolicyRules(host *HostSpec) []v1alpha1.Rule {
 			v1alpha1.Rule{
 				ID:            "host-deny-unlisted-exec",
 				Action:        v1alpha1.ActionDeny,
-				CELExpression: fmt.Sprintf(`request.transport == "D" && !(request.target in %s)`, listLiteral),
+				CELExpression: fmt.Sprintf(`%s && request.transport == "D" && !(request.target in %s)`, podMatch, listLiteral),
 				Reason:        "host binary execution is not in spec.host.allowedBinaries",
 			},
 			v1alpha1.Rule{
 				ID:            "host-allow-listed-exec",
 				Action:        v1alpha1.ActionAllow,
-				CELExpression: fmt.Sprintf(`request.transport == "D" && request.target in %s`, listLiteral),
+				CELExpression: fmt.Sprintf(`%s && request.transport == "D" && request.target in %s`, podMatch, listLiteral),
 			},
 		)
 	} else {
 		rules = append(rules, v1alpha1.Rule{
 			ID:            "host-allow-exec",
 			Action:        v1alpha1.ActionAllow,
-			CELExpression: `request.transport == "D"`,
+			CELExpression: fmt.Sprintf(`%s && request.transport == "D"`, podMatch),
 		})
 	}
 
@@ -991,13 +1013,13 @@ func compileHostPolicyRules(host *HostSpec) []v1alpha1.Rule {
 			v1alpha1.Rule{
 				ID:            "host-deny-paths",
 				Action:        v1alpha1.ActionDeny,
-				CELExpression: fmt.Sprintf(`request.transport == "C" && (%s)`, strings.Join(clauses, " || ")),
+				CELExpression: fmt.Sprintf(`%s && request.transport == "C" && (%s)`, podMatch, strings.Join(clauses, " || ")),
 				Reason:        "host file access matches spec.host.denyPaths",
 			},
 			v1alpha1.Rule{
 				ID:            "host-allow-other-paths",
 				Action:        v1alpha1.ActionAllow,
-				CELExpression: `request.transport == "C"`,
+				CELExpression: fmt.Sprintf(`%s && request.transport == "C"`, podMatch),
 			},
 		)
 	}
@@ -1014,19 +1036,40 @@ func compileHostPolicyRules(host *HostSpec) []v1alpha1.Rule {
 				v1alpha1.Rule{
 					ID:            "host-deny-raw-egress",
 					Action:        v1alpha1.ActionDeny,
-					CELExpression: fmt.Sprintf(`request.transport == "B" && isIP(request.target_ip) && (%s)`, strings.Join(clauses, " || ")),
+					CELExpression: fmt.Sprintf(`%s && request.transport == "B" && isIP(request.target_ip) && (%s)`, podMatch, strings.Join(clauses, " || ")),
 					Reason:        "raw socket egress matches spec.host.denyRawEgress",
 				},
 				v1alpha1.Rule{
 					ID:            "host-allow-other-egress",
 					Action:        v1alpha1.ActionAllow,
-					CELExpression: `request.transport == "B"`,
+					CELExpression: fmt.Sprintf(`%s && request.transport == "B"`, podMatch),
 				},
 			)
 		}
 	}
 
+	// Non-selected pods sharing the namespace must not hit default-deny on host streams.
+	rules = append(rules, v1alpha1.Rule{
+		ID:            "host-allow-unselected-pods",
+		Action:        v1alpha1.ActionAllow,
+		CELExpression: `request.transport in ["B", "C", "D"]`,
+	})
+
 	return rules
+}
+
+func celPodSelectorGuard(selector v1alpha1.Selector) string {
+	if len(selector.MatchLabels) == 0 {
+		return "true"
+	}
+	keys := slices.Sorted(maps.Keys(selector.MatchLabels))
+	checks := make([]string, 0, len(keys))
+	for _, k := range keys {
+		qk := strconv.Quote(k)
+		qv := strconv.Quote(selector.MatchLabels[k])
+		checks = append(checks, fmt.Sprintf(`(%s in request.arguments.pod_labels && request.arguments.pod_labels[%s] == %s)`, qk, qk, qv))
+	}
+	return fmt.Sprintf(`(!("pod_labels" in request.arguments) || (%s))`, strings.Join(checks, " && "))
 }
 
 func celStringList(items []string) string {

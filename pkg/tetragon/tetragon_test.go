@@ -319,3 +319,23 @@ func TestDecodeLinuxBinprmAndProcessLSM(t *testing.T) {
 		t.Fatalf("lsm event = %+v, want C/file.open//var/lib/teleport/bot/id", evs[1].Request)
 	}
 }
+
+func TestSkipsRuncMemfdInitButKeepsWorkloadMemfdExecAndPodLabels(t *testing.T) {
+	ndjson := strings.Join([]string{
+		// 1. OCI runtime CVE-2019-5736 memfd trampoline (parent=/usr/bin/runc, binary=/proc/self/fd/6, args=init) -> skipped.
+		`{"node_name":"node-1","process_exec":{"process":{"exec_id":"r1","binary":"/proc/self/fd/6","arguments":"init","pod":{"namespace":"agents","name":"worker-1","uid":"u-1","pod_labels":{"app":"worker"}}},"parent":{"binary":"/var/lib/rancher/k3s/bin/runc"}}}`,
+		// 2. Fileless memfd exec spawned by python3 inside the container -> MUST NOT be skipped.
+		`{"node_name":"node-1","process_exec":{"process":{"exec_id":"r2","binary":"/proc/self/fd/6","arguments":"init","pod":{"namespace":"agents","name":"worker-1","uid":"u-1","pod_labels":{"app":"worker"}}},"parent":{"binary":"/usr/bin/python3"}}}`,
+	}, "\n")
+	evs, err := DecodeNDJSON(strings.NewReader(ndjson))
+	if err != nil {
+		t.Fatalf("DecodeNDJSON: %v", err)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("events = %d, want 1 (runc init filtered, python3 memfd kept)", len(evs))
+	}
+	labels, ok := evs[0].Request.Arguments["pod_labels"].(map[string]any)
+	if !ok || labels["app"] != "worker" {
+		t.Fatalf("pod_labels = %#v, want map[app:worker]", evs[0].Request.Arguments["pod_labels"])
+	}
+}

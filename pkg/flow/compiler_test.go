@@ -587,6 +587,10 @@ func TestCompileFlowEmitsTracingPolicyNamespacedAcrossModesAndHostPolicyRules(t 
 		if len(kp.Selectors[0].MatchActions) != 0 {
 			t.Fatalf("monitor kprobe %s unexpectedly emitted matchActions: %+v", kp.Call, kp.Selectors[0].MatchActions)
 		}
+		nsMatch := kp.Selectors[0].MatchNamespaces
+		if len(nsMatch) != 1 || nsMatch[0].Namespace != "Pid" || nsMatch[0].Operator != "NotIn" || nsMatch[0].Values[0] != "host_ns" {
+			t.Fatalf("monitor kprobe %s matchNamespaces = %+v, want Pid NotIn [host_ns]", kp.Call, nsMatch)
+		}
 	}
 
 	outYAML, err := MarshalArtifactsYAML(mon)
@@ -626,6 +630,15 @@ func TestCompileFlowEmitsTracingPolicyNamespacedAcrossModesAndHostPolicyRules(t 
 	}
 	if dec := eng.Evaluate(context.Background(), policy.Request{Transport: "B", Operation: "tcp.connect", Target: "93.184.216.34:443", Identity: id}); !dec.Allowed {
 		t.Fatalf("non-denied public tcp.connect denied: %+v", dec)
+	}
+	// Sibling pod in the same namespace with different labels must not be tainted by demo-agent's host rules.
+	otherPodArgs := map[string]any{"pod_labels": map[string]any{"app": "nullfield-tetragon"}}
+	if dec := eng.Evaluate(context.Background(), policy.Request{Transport: "D", Operation: "execve", Target: "/nullfield-tetragon", Arguments: otherPodArgs, Identity: id}); !dec.Allowed {
+		t.Fatalf("unselected pod in same namespace was denied by demo-agent host rule: %+v", dec)
+	}
+	matchingPodArgs := map[string]any{"pod_labels": map[string]any{"app": "demo-agent"}}
+	if dec := eng.Evaluate(context.Background(), policy.Request{Transport: "D", Operation: "execve", Target: "/bin/sh", Arguments: matchingPodArgs, Identity: id}); dec.Allowed {
+		t.Fatalf("matching pod /bin/sh was allowed: %+v", dec)
 	}
 
 	// 2. sigkill mode: kprobes carry Sigkill matchActions.
