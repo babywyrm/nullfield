@@ -83,9 +83,11 @@ Two deployment topologies share the same packages:
 # List active taints
 curl -s http://nullfield-controller:9093/admin/posture | jq .
 
-# Clear a principal or run taint immediately across all ext_authz replicas
+# Clear a principal or run taint immediately across all ext_authz and tetragon replicas
 curl -X DELETE \
   "http://nullfield-controller:9093/admin/posture/principal:cluster.local/ns/agents/sa/runner"
 ```
 
-Runnable end-to-end walkthrough: [`demos/21-tetragon-posture/`](../demos/21-tetragon-posture/).
+Runnable end-to-end walkthroughs:
+- [`demos/21-tetragon-posture/`](../demos/21-tetragon-posture/) — continuous posture tainting, `HostTainted` Kubernetes Events, signed webhooks, and `/admin/posture` remediation.
+- [`demos/24-compiled-kernel-guards/`](../demos/24-compiled-kernel-guards/) — compiling `AgenticFlow` `spec.host` (`monitor`, `sigkill`, `lsm-override`) into Cilium Tetragon `TracingPolicyNamespaced` + `NullfieldPolicy` host rules.

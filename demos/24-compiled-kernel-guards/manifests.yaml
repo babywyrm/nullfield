@@ -1,0 +1,237 @@
+# Compiled kernel guards demo manifests:
+#   AgenticFlow (spec.host + generatedControls.apply=[TracingPolicyNamespaced])
+#     -> nullfield-controller (crdwatcher)
+#          1. ConfigMap/nullfield-flow-guarded-agent (policy.yaml + tools.yaml)
+#          2. TracingPolicyNamespaced/guarded-agent-host (loaded by Cilium Tetragon)
+#     -> nullfield-tetragon DaemonSet -> PostureSync -> nullfield-extauthz Mirror
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nullfield-controller
+  namespace: nullfield-mesh-demo
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nullfield-controller
+  namespace: nullfield-mesh-demo
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update"]
+  - apiGroups: ["nullfield.io"]
+    resources: ["agenticflows", "nullfieldpolicies", "toolregistries"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["nullfield.io"]
+    resources: ["agenticflows/status"]
+    verbs: ["patch", "update"]
+  - apiGroups: ["cilium.io"]
+    resources: ["tracingpoliciesnamespaced"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nullfield-controller
+  namespace: nullfield-mesh-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nullfield-controller
+subjects:
+  - kind: ServiceAccount
+    name: nullfield-controller
+    namespace: nullfield-mesh-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullfield-controller
+  namespace: nullfield-mesh-demo
+  labels:
+    app: nullfield-controller
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nullfield-controller
+  template:
+    metadata:
+      labels:
+        app: nullfield-controller
+    spec:
+      serviceAccountName: nullfield-controller
+      containers:
+        - name: controller
+          image: ghcr.io/babywyrm/nullfield-controller:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: NULLFIELD_CRD_WATCH, value: "true"}
+            - {name: NULLFIELD_CRD_WATCH_NAMESPACE, value: "nullfield-mesh-demo"}
+            - {name: NULLFIELD_CRD_WATCH_INTERVAL, value: "2s"}
+          ports:
+            - {name: health, containerPort: 9091}
+            - {name: grpc, containerPort: 9092}
+            - {name: admin, containerPort: 9093}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 9091
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nullfield-controller
+  namespace: nullfield-mesh-demo
+  labels:
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: nullfield-controller
+  ports:
+    - {name: health, port: 9091, targetPort: 9091}
+    - {name: grpc, port: 9092, targetPort: 9092, appProtocol: grpc}
+    - {name: admin, port: 9093, targetPort: 9093}
+---
+apiVersion: nullfield.io/v1alpha1
+kind: AgenticFlow
+metadata:
+  name: guarded-agent
+  namespace: nullfield-mesh-demo
+spec:
+  requireIdentity: false
+  selector:
+    matchLabels:
+      app: mesh-demo-client
+  host:
+    enforcement: monitor
+    allowedBinaries:
+      - /usr/bin/curl
+    denyPaths:
+      - /run/secrets/kubernetes.io/serviceaccount/
+      - /var/run/secrets/kubernetes.io/serviceaccount/
+    denyRawEgress:
+      - 169.254.169.254/32
+  generatedControls:
+    mode: apply
+    apply:
+      - TracingPolicyNamespaced
+  audit:
+    logLevel: FULL
+  tools:
+    - name: echo
+      description: Echoes back the input
+      action: ALLOW
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nullfield-tetragon
+  namespace: nullfield-mesh-demo
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nullfield-tetragon
+  namespace: nullfield-mesh-demo
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nullfield-tetragon
+  namespace: nullfield-mesh-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nullfield-tetragon
+subjects:
+  - kind: ServiceAccount
+    name: nullfield-tetragon
+    namespace: nullfield-mesh-demo
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: nullfield-tetragon
+  namespace: nullfield-mesh-demo
+  labels:
+    app: nullfield-tetragon
+spec:
+  selector:
+    matchLabels:
+      app: nullfield-tetragon
+  template:
+    metadata:
+      labels:
+        app: nullfield-tetragon
+    spec:
+      serviceAccountName: nullfield-tetragon
+      containers:
+        - name: tetragon-adapter
+          image: ghcr.io/babywyrm/nullfield-tetragon:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: NULLFIELD_TETRAGON_ADDR, value: "unix:///var/run/tetragon/tetragon.sock"}
+            - {name: NULLFIELD_TETRAGON_MODE, value: "enforce"}
+            - {name: NULLFIELD_TETRAGON_ALLOW_NAMESPACES, value: "nullfield-mesh-demo"}
+            - {name: NULLFIELD_POLICY_PATH, value: "/etc/nullfield/policy.yaml"}
+            - {name: NULLFIELD_CONTROLLER_ADDR, value: "nullfield-controller:9092"}
+            - {name: NULLFIELD_SIGNAL_KUBE_EVENTS, value: "true"}
+          ports:
+            - {name: health, containerPort: 9192}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 9192
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          volumeMounts:
+            - {name: tetragon-sock, mountPath: /var/run/tetragon}
+            - {name: policy, mountPath: /etc/nullfield, readOnly: true}
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: tetragon-sock
+          hostPath:
+            path: /var/run/tetragon
+            type: Directory
+        - name: policy
+          configMap:
+            name: nullfield-flow-guarded-agent
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nullfield-tetragon
+  namespace: nullfield-mesh-demo
+  labels:
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: nullfield-tetragon
+  ports:
+    - {name: health, port: 9192, targetPort: 9192}

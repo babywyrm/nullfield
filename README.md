@@ -130,13 +130,13 @@ cannot inspect responses or modify requests. See
 - [Continuous posture](docs/posture.md) — kernel eBPF taints via Tetragon across single- and multi-node clusters
 - [Signed inference](docs/signed-inference.md) — gateway-agnostic `Transport E` LLM mediation and RFC 9421/9530 PoP signatures
 - [Signed intent](docs/signed-intent.md) — RFC 8785 JCS + `Txn-Intent` JWS receipts over buffered and SSE LLM `tool_calls`
-- [Agentic flows](docs/agentic-flows.md) — compiling a least-privilege flow into policy and registry
+- [Agentic flows](docs/agentic-flows.md) — compiling a least-privilege flow into L7 policy, registry, and Tetragon `TracingPolicyNamespaced` kernel guards
 
 **Diagrams** — [traffic flow](docs/diagrams/traffic-flow.md) ·
 [policy evaluation](docs/diagrams/policy-eval.md) ·
 [mesh arbiter](docs/diagrams/mesh-arbiter.md)
 
-**Runnable** — [demos/](demos/) has twenty-three walkthroughs, each with a README.
+**Runnable** — [demos/](demos/) has twenty-four walkthroughs, each with a README.
 
 ---
 

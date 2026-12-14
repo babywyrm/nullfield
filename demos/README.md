@@ -47,4 +47,5 @@ they last ran and on what.
 | 21 | [tetragon-posture](21-tetragon-posture/) | 3 | kernel exec inside a pod taints its SPIFFE principal via Tetragon and fails closed at the waypoint |
 | 22 | [signed-inference](22-signed-inference/) | 3 | RFC 9421/9530 signed inference with Txn-Token PoP, shared run budgets, standalone proxy parity, and Prometheus metrics |
 | 23 | [signed-intent](23-signed-intent/) | 3 | signed Txn-Intent JWS receipts over buffered and SSE LLM tool calls across Envoy ext_proc, ext_authz, and standalone HTTP proxy |
+| 24 | [compiled-kernel-guards](24-compiled-kernel-guards/) | 3 | AgenticFlow spec.host compiles and reconciles Tetragon TracingPolicyNamespaced guards for secret-read taint and kernel Sigkill |
 

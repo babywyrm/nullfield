@@ -10,6 +10,27 @@ them silent, which is the argument for the exercise.
 
 ### Added
 
+- **Contract-compiled Cilium Tetragon kernel guards from `AgenticFlow` `spec.host`**
+  (`pkg/flow`, `pkg/crdwatcher`, `pkg/policy`, `pkg/tetragon`,
+  `internal/tetragonpb`, `cmd/nullfield-compile`, `cmd/nullfield-tetragon`,
+  `deploy/crds/agenticflow-crd.yaml`, `deploy/manifests/rbac.yaml`,
+  `deploy/helm/nullfield/templates/rbac.yaml`). Compiles `spec.host`
+  (`allowedBinaries`, `denyPaths`, `denyRawEgress`, and `enforcement`:
+  `monitor`, `sigkill`, or `lsm-override`) into both a pod-PID-namespaced
+  (`Pid NotIn [host_ns]`) Cilium Tetragon `TracingPolicyNamespaced` CR
+  (`security_bprm_check` / `bprm_check_security`, `security_file_open` /
+  `file_open`, `tcp_connect` / `socket_connect`) and pod-label-scoped
+  `Transport B/C/D` CEL rules on `NullfieldPolicy` (including Kubernetes CEL
+  `ext.Network()` CIDR matching). `nullfield-controller` reconciles
+  `TracingPolicyNamespaced` with `metadata.resourceVersion` preservation and
+  poll-churn suppression when `generatedControls.apply` includes
+  `TracingPolicyNamespaced`, while `nullfield-tetragon` decodes
+  `linux_binprm_arg` and `process_lsm` events, filters OCI runtime `runc`/`crun`
+  `memfd` `init` trampolines without hiding workload `memfd` execs, and mirrors
+  controller taint clears over `WatchTaints`. Validated end-to-end in
+  [`demos/24-compiled-kernel-guards/`](demos/24-compiled-kernel-guards/)
+  ([docs](docs/agentic-flows.md)).
+
 - **Signed inference intent (`Txn-Intent` JWS + RFC 8785 JCS) across Envoy `ext_proc` and standalone HTTP proxy**
   (`pkg/intent`, `pkg/extproc`, `cmd/nullfield-extproc`, `pkg/inference`,
   `pkg/extauthz`, `pkg/proxy`, `pkg/policy`, `pkg/audit`). Mints short-lived

@@ -12,6 +12,7 @@ flowchart LR
   Compiler --> Credentials["Credential scoped SCOPE"]
   Compiler --> Network["NetworkPolicy"]
   Compiler --> Mesh["Mesh authz"]
+  Compiler --> Host["TracingPolicyNamespaced"]
   Compiler --> Audit["Audit context"]
   RuntimePolicy --> Sidecar["nullfield sidecar"]
   Registry --> Sidecar
@@ -30,8 +31,8 @@ Implemented today:
 - Controller reconciliation to `nullfield-flow-<name>` ConfigMaps
 - Runtime policy and registry generation
 - Credential-scoped `SCOPE` rules with OAuth audience/scope audit context
-- Optional NetworkPolicy, Istio, Cilium, and Linkerd artifact generation
-- Runtime demo proving CRD-generated policy can be mounted by a nullfield sidecar and enforce real MCP calls
+- Optional NetworkPolicy, Istio, Cilium, Linkerd, and Cilium Tetragon `TracingPolicyNamespaced` (`spec.host`: `monitor`, `sigkill`, `lsm-override`) artifact generation
+- Runtime demos proving CRD-generated policy and compiled kernel guards enforce real MCP calls and Linux kernel eBPF bounds (`demos/14-agentic-flow-kubernetes/`, `demos/24-compiled-kernel-guards/`)
 
 Next build targets:
 
@@ -130,6 +131,7 @@ The output is a multi-document YAML stream:
 - Istio `AuthorizationPolicy`, when `spec.mesh.istio` is declared.
 - Cilium `CiliumNetworkPolicy`, when `spec.mesh.cilium` is declared.
 - Linkerd `Server` and `ServerAuthorization`, when `spec.mesh.linkerd` is declared.
+- Cilium Tetragon `TracingPolicyNamespaced` (`<flow>-host`) plus matching `Transport B/C/D` rules on `NullfieldPolicy`, when `spec.host` (`allowedBinaries`, `denyPaths`, `denyRawEgress`, and `enforcement: monitor | sigkill | lsm-override`) is declared.
 
 Credential declarations are resolved by name. If a tool references an undeclared credential, compilation fails. OAuth metadata is preserved as audit context so operators can see which audience and scopes were intended for the credentialed path.
 
@@ -144,6 +146,7 @@ Each generated artifact answers a different question:
 | Credential-scoped `SCOPE` | May this credential attach to this exact tool action? |
 | `NetworkPolicy` | Can this workload reach that destination at all? |
 | Mesh authorization | Which workload identity can call this service or port? |
+| `TracingPolicyNamespaced` | Which binaries (`security_bprm_check`), file prefixes (`security_file_open`), or raw sockets (`tcp_connect`) may execute inside the pod's PID namespace? |
 | Audit context | Which declared flow and rule caused this decision? |
 
 These controls are layered because they narrow different dimensions of authority. None of them replaces the others.
@@ -173,6 +176,7 @@ Supported apply kinds today:
 - `CiliumNetworkPolicy`
 - `Server`
 - `ServerAuthorization`
+- `TracingPolicyNamespaced`
 
 ## Kubernetes Reconciliation
 
@@ -211,10 +215,11 @@ flowchart LR
 
 ## Portable Demos
 
-Two demos are kept intentionally generic:
+Three demos cover local compilation, Kubernetes sidecar reconciliation, and live kernel-guard reconciliation:
 
 - [Demo 13](../demos/13-agentic-flow-local/) compiles a local flow and checks generated ALLOW, SCOPE, HOLD, DENY, and default-deny rules.
 - [Demo 14](../demos/14-agentic-flow-kubernetes/) applies an `AgenticFlow` CRD, waits for controller reconciliation, deploys an echo MCP server with a nullfield sidecar, and proves real MCP ALLOW, policy DENY, and registry DENY behavior.
+- [Demo 24](../demos/24-compiled-kernel-guards/) applies an `AgenticFlow` with `spec.host` and `generatedControls.apply: [TracingPolicyNamespaced]`, reconciles both `ConfigMap/nullfield-flow-<name>` and `TracingPolicyNamespaced/<name>-host` via `nullfield-controller`, and proves `Transport C` secret-read tainting (`monitor`) plus kernel `SIGKILL` (`sigkill`).
 
 ## Control Split
 

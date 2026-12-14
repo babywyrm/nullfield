@@ -1,7 +1,7 @@
 # Continuous Posture and Signed Inference Intent — Design
 
 **Date:** 2026-12-13
-**Status:** Steps 1–3 implemented and verified on k3s + Istio ambient + Tetragon v1.8.0 + Ollama (`demos/21-tetragon-posture`, `demos/22-signed-inference`, `demos/23-signed-intent`); Step 4 pending
+**Status:** Complete — Steps 1–4 implemented and live-verified on k3s + Istio ambient + Tetragon v1.8.0 + Ollama (`demos/21-tetragon-posture`, `demos/22-signed-inference`, `demos/23-signed-intent`, `demos/24-compiled-kernel-guards`)
 **Related:**
 - [`2026-07-26-mesh-native-arbiter.md`](2026-07-26-mesh-native-arbiter.md) — workload, authority, and credential separation
 - [`2026-10-24-fixed-core-edge-adapters.md`](2026-10-24-fixed-core-edge-adapters.md) — shared gate sequence, CEL, `Txn-Token`, operation maps, outward signals
