@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -561,6 +562,9 @@ func generatedControlObjects(namespace string, artifacts flow.Artifacts) []gener
 	for _, obj := range artifacts.LinkerdServerAuthorizations {
 		out = append(out, generatedControlObject{Kind: obj.Kind, Name: obj.Metadata.Name, Namespace: namespaceOr(obj.Metadata.Namespace, namespace), Object: obj})
 	}
+	for _, obj := range artifacts.TracingPoliciesNamespaced {
+		out = append(out, generatedControlObject{Kind: obj.Kind, Name: obj.Metadata.Name, Namespace: namespaceOr(obj.Metadata.Namespace, namespace), Object: obj})
+	}
 	return out
 }
 
@@ -579,12 +583,49 @@ func (w *Watcher) upsertGeneratedControl(ctx context.Context, obj generatedContr
 	if obj.Namespace == "" {
 		obj.Namespace = w.namespace
 	}
+	raw, err := json.Marshal(obj.Object)
+	if err != nil {
+		return err
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return err
+	}
 	url := fmt.Sprintf("%s/apis/%s/namespaces/%s/%s/%s", w.api.Base, resource.apiVersion, obj.Namespace, resource.plural, obj.Name)
 	if existing, err := w.k8sGet(ctx, url); err == nil && existing != nil {
-		return w.k8sPut(ctx, url, obj.Object)
+		if generatedControlUnchanged(existing, payload) {
+			return nil
+		}
+		if existingMeta, ok := existing["metadata"].(map[string]any); ok {
+			if rv, _ := existingMeta["resourceVersion"].(string); rv != "" {
+				payloadMeta, _ := payload["metadata"].(map[string]any)
+				if payloadMeta == nil {
+					payloadMeta = map[string]any{}
+					payload["metadata"] = payloadMeta
+				}
+				payloadMeta["resourceVersion"] = rv
+			}
+		}
+		return w.k8sPut(ctx, url, payload)
 	}
 	createURL := fmt.Sprintf("%s/apis/%s/namespaces/%s/%s", w.api.Base, resource.apiVersion, obj.Namespace, resource.plural)
-	return w.k8sPost(ctx, createURL, obj.Object)
+	return w.k8sPost(ctx, createURL, payload)
+}
+
+func generatedControlUnchanged(existing, desired map[string]any) bool {
+	if !reflect.DeepEqual(existing["spec"], desired["spec"]) {
+		return false
+	}
+	existingMeta, _ := existing["metadata"].(map[string]any)
+	desiredMeta, _ := desired["metadata"].(map[string]any)
+	desiredLabels, _ := desiredMeta["labels"].(map[string]any)
+	existingLabels, _ := existingMeta["labels"].(map[string]any)
+	for k, v := range desiredLabels {
+		if existingLabels[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 type generatedControlResourceRef struct {
@@ -604,6 +645,8 @@ func generatedControlResource(kind string) (generatedControlResourceRef, bool) {
 		return generatedControlResourceRef{apiVersion: "policy.linkerd.io/v1beta3", plural: "servers"}, true
 	case "ServerAuthorization":
 		return generatedControlResourceRef{apiVersion: "policy.linkerd.io/v1beta1", plural: "serverauthorizations"}, true
+	case flow.KindTracingPolicyNamespaced:
+		return generatedControlResourceRef{apiVersion: "cilium.io/v1alpha1", plural: "tracingpoliciesnamespaced"}, true
 	default:
 		return generatedControlResourceRef{}, false
 	}

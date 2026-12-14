@@ -35,7 +35,7 @@ rules:
     resources: ["authorizationpolicies"]
     verbs: ["get", "create", "update"]
   - apiGroups: ["cilium.io"]
-    resources: ["ciliumnetworkpolicies"]
+    resources: ["ciliumnetworkpolicies", "tracingpoliciesnamespaced"]
     verbs: ["get", "create", "update"]
   - apiGroups: ["policy.linkerd.io"]
     resources: ["servers", "serverauthorizations"]

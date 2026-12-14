@@ -46,6 +46,34 @@ spec:
                 mesh:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+                host:
+                  type: object
+                  properties:
+                    enforcement:
+                      type: string
+                      enum: ["monitor", "sigkill", "lsm-override"]
+                    allowedBinaries:
+                      type: array
+                      items:
+                        type: string
+                    denyPaths:
+                      type: array
+                      items:
+                        type: string
+                    denyRawEgress:
+                      type: array
+                      items:
+                        type: string
+                generatedControls:
+                  type: object
+                  properties:
+                    mode:
+                      type: string
+                      enum: ["preview", "apply"]
+                    apply:
+                      type: array
+                      items:
+                        type: string
                 tools:
                   type: array
                   items:
@@ -64,6 +92,11 @@ spec:
                   type: string
                 configMapName:
                   type: string
+                generatedArtifacts:
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
                 lastReconciledAt:
                   type: string
                 conditions:

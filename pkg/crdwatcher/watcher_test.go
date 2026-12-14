@@ -851,3 +851,119 @@ func TestRequestsCarryTheServiceAccountToken(t *testing.T) {
 		t.Fatalf("Authorization = %q", auth)
 	}
 }
+
+func TestSyncAgenticFlows_AppliesAndUpdatesGeneratedTracingPolicyNamespaced(t *testing.T) {
+	var mu sync.Mutex
+	enforcement := "monitor"
+	var stored map[string]any
+	var posts, puts int
+	var lastPutRV string
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		mode := enforcement
+		mu.Unlock()
+
+		switch {
+		case r.URL.Path == "/apis/nullfield.io/v1alpha1/namespaces/default/agenticflows":
+			json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{{
+					"apiVersion": "nullfield.io/v1alpha1",
+					"kind":       "AgenticFlow",
+					"metadata": map[string]any{
+						"name":       "guarded-agent",
+						"namespace":  "default",
+						"generation": 1,
+					},
+					"spec": map[string]any{
+						"selector": map[string]any{"matchLabels": map[string]any{"app": "guarded-agent"}},
+						"host": map[string]any{
+							"enforcement": mode,
+							"denyPaths":   []string{"/etc/nullfield-secret/token"},
+						},
+						"generatedControls": map[string]any{
+							"mode":  "apply",
+							"apply": []string{"TracingPolicyNamespaced"},
+						},
+						"tools": []map[string]any{{"name": "echo", "action": "ALLOW"}},
+					},
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/cilium.io/v1alpha1/namespaces/default/tracingpoliciesnamespaced/guarded-agent-host":
+			mu.Lock()
+			cur := stored
+			mu.Unlock()
+			if cur == nil {
+				http.NotFound(w, r)
+				return
+			}
+			json.NewEncoder(w).Encode(cur)
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/cilium.io/v1alpha1/namespaces/default/tracingpoliciesnamespaced":
+			body, _ := io.ReadAll(r.Body)
+			var obj map[string]any
+			json.Unmarshal(body, &obj)
+			meta, _ := obj["metadata"].(map[string]any)
+			meta["resourceVersion"] = "42"
+			mu.Lock()
+			posts++
+			stored = obj
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(obj)
+		case r.Method == http.MethodPut && r.URL.Path == "/apis/cilium.io/v1alpha1/namespaces/default/tracingpoliciesnamespaced/guarded-agent-host":
+			body, _ := io.ReadAll(r.Body)
+			var obj map[string]any
+			json.Unmarshal(body, &obj)
+			meta, _ := obj["metadata"].(map[string]any)
+			rv, _ := meta["resourceVersion"].(string)
+			meta["resourceVersion"] = "43"
+			mu.Lock()
+			puts++
+			lastPutRV = rv
+			stored = obj
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			json.NewEncoder(w).Encode(obj)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/configmaps/"):
+			http.NotFound(w, r)
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/configmaps"):
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPatch:
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{}`))
+		default:
+			json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		}
+	})
+
+	watcher := testWatcher(handler)
+
+	// 1. Initial create via POST.
+	watcher.syncAgenticFlows(context.Background())
+	// 2. Unchanged poll cycle must skip PUT so Tetragon sensors do not reload.
+	watcher.syncAgenticFlows(context.Background())
+
+	mu.Lock()
+	if posts != 1 || puts != 0 {
+		mu.Unlock()
+		t.Fatalf("after create + idle poll: posts=%d puts=%d, want 1 and 0", posts, puts)
+	}
+	enforcement = "sigkill"
+	mu.Unlock()
+
+	// 3. Enforcement transition to sigkill must PUT with existing resourceVersion.
+	watcher.syncAgenticFlows(context.Background())
+
+	mu.Lock()
+	defer mu.Unlock()
+	if puts != 1 {
+		t.Fatalf("puts after spec change = %d, want 1", puts)
+	}
+	if lastPutRV != "42" {
+		t.Fatalf("PUT metadata.resourceVersion = %q, want %q", lastPutRV, "42")
+	}
+	raw, _ := json.Marshal(stored)
+	if !strings.Contains(string(raw), `"action":"Sigkill"`) {
+		t.Fatalf("updated TracingPolicyNamespaced missing Sigkill: %s", raw)
+	}
+}
