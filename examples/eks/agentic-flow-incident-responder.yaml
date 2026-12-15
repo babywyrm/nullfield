@@ -1,0 +1,149 @@
+# Complete 5-fact AgenticFlow for an Amazon EKS incident-responder pod running
+# `codex` CLI + `gh` CLI alongside HTTP MCP servers for Kibana, PagerDuty,
+# Atlassian (Jira / Confluence), and GitHub.
+#
+# Reconciled by `nullfield-controller` into:
+#   - ConfigMap/nullfield-flow-incident-responder (`policy.yaml` + `tools.yaml`)
+#   - NetworkPolicy/incident-responder-egress
+#   - TracingPolicyNamespaced/incident-responder-host (Cilium Tetragon eBPF)
+apiVersion: nullfield.io/v1alpha1
+kind: AgenticFlow
+metadata:
+  name: incident-responder
+  namespace: zerotrust
+spec:
+  lane: delegated
+  transport: A
+  selector:
+    matchLabels:
+      app: incident-responder
+
+  runToken:
+    jwksUri: "http://txn-issuer.zerotrust.svc.cluster.local:8080/.well-known/jwks.json"
+    audience: "cluster.local"
+    maxLifetime: "15m"
+
+  httpSignature:
+    jwksUri: "http://pop-jwks.zerotrust.svc.cluster.local:8080/.well-known/jwks.json"
+    required: true
+    maxAge: "30s"
+
+  intentToken:
+    jwksUri: "http://nullfield-extproc.zerotrust.svc.cluster.local:9194/.well-known/jwks.json"
+    audience: "cluster.local"
+    issuer: "https://extproc.nullfield.internal"
+    maxLifetime: "60s"
+
+  circuitBreaker:
+    maxToolCallsPerSession: 50
+    maxSessionDuration: 15m
+
+  # Kernel posture (`Transports B, C, D`): enforced in-kernel via Cilium
+  # Tetragon `Sigkill` AND mirrored cluster-wide via `PostureSync` so any
+  # violation revokes in-flight MCP/REST authority across every EKS node.
+  host:
+    enforcement: sigkill
+    allowedBinaries:
+      - /usr/bin/node
+      - /usr/local/bin/codex
+      - /usr/bin/gh
+      - /usr/bin/git
+    denyPaths:
+      - /var/run/secrets/kubernetes.io/serviceaccount/token
+      - /root/.aws/credentials
+      - /home/agent/.aws/credentials
+      - /home/agent/.ssh/
+    denyRawEgress:
+      # Block EC2 IMDSv1/v2 and EKS Pod Identity agent from agent processes.
+      - 169.254.169.254/32
+      - 169.254.170.23/32
+
+  network:
+    egress:
+      - name: in-cluster-waypoints
+        cidr: 10.0.0.0/8
+        ports: [80, 443, 8000, 8080, 9090]
+
+  generatedControls:
+    mode: apply
+    apply:
+      - NetworkPolicy
+      - TracingPolicyNamespaced
+
+  credentials:
+    - name: jira-scoped
+      from: vault
+      secretRef: atlassian/incident-responder
+      injectAs: bearer
+      oauth:
+        audience: https://api.atlassian.com
+        scopes: [read:jira-work, write:jira-work, read:confluence-content.all]
+    - name: pagerduty-scoped
+      from: vault
+      secretRef: pagerduty/incident-responder
+      injectAs: bearer
+    - name: github-scoped
+      from: vault
+      secretRef: github/incident-responder
+      injectAs: bearer
+
+  tools:
+    # Read-only triage across Kibana, PagerDuty, Jira/Confluence, and GitHub
+    - name: mcp-kibana.search_logs
+      description: Query Kibana logs for service errors
+      action: ALLOW
+    - name: mcp-pagerduty.list_incidents
+      description: List active PagerDuty incidents
+      action: ALLOW
+      credentialRefs: [pagerduty-scoped]
+    - name: mcp-atlassian.read_issue
+      description: Read Jira incident and postmortem issues
+      action: ALLOW
+      credentialRefs: [jira-scoped]
+    - name: mcp-atlassian.search_confluence
+      description: Search Confluence runbooks
+      action: ALLOW
+      credentialRefs: [jira-scoped]
+    - name: mcp-github.get_pull_request
+      description: Inspect pull request diffs and status checks
+      action: ALLOW
+      credentialRefs: [github-scoped]
+    - name: repos.get
+      description: GitHub REST GET /repos/{owner}/{repo} via `gh` CLI
+      action: ALLOW
+
+    # Scoped ticket / PR creation
+    - name: mcp-atlassian.create_issue
+      description: Open follow-up Jira issue in approved project
+      action: ALLOW
+      allowedScopes: [INC, SRE]
+      credentialRefs: [jira-scoped]
+    - name: mcp-github.create_pull_request
+      description: Open remediation pull request (never merge autonomously)
+      action: ALLOW
+      credentialRefs: [github-scoped]
+    - name: pulls.create
+      description: GitHub REST POST /repos/{owner}/{repo}/pulls via `gh` CLI
+      action: ALLOW
+
+    # Human-in-the-loop approval (`HOLD`) on state transitions & merges
+    - name: mcp-pagerduty.resolve_incident
+      action: HOLD
+      reason: Resolving an active PagerDuty incident requires on-call approval
+      hold:
+        timeout: 10m
+        onTimeout: DENY
+    - name: pulls.merge
+      action: HOLD
+      reason: Merging remediation PRs requires human review
+      hold:
+        timeout: 15m
+        onTimeout: DENY
+
+    # Hard `DENY` on destructive operations
+    - name: mcp-atlassian.delete_page
+      action: DENY
+      reason: Confluence page deletion is forbidden for autonomous runs
+    - name: repos.delete
+      action: DENY
+      reason: Repository deletion is forbidden

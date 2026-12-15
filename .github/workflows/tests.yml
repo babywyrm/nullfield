@@ -39,6 +39,11 @@ jobs:
       - name: Build all binaries
         run: make build-all
 
+      - name: Compile shipped AgenticFlow examples
+        run: |
+          ./bin/nullfield-compile examples/agentic-flow.yaml > /dev/null
+          ./bin/nullfield-compile examples/eks/agentic-flow-incident-responder.yaml > /dev/null
+
       - name: Vet
         run: go vet ./...
 
@@ -148,6 +153,38 @@ jobs:
               ok = False
           sys.exit(0 if ok else 1)
           PY
+
+      - name: Verify Helm chart CRDs stay synced with deploy/crds
+        run: diff -u deploy/crds deploy/helm/nullfield/crds
+
+      - name: Lint and render Helm chart across EKS and full-stack profiles
+        run: |
+          set -eu
+          helm lint deploy/helm/nullfield
+          helm lint deploy/helm/nullfield -f examples/eks/values-ambient.yaml
+          helm lint deploy/helm/nullfield -f examples/eks/values-standalone.yaml
+
+          for args in \
+            "" \
+            "-f examples/eks/values-ambient.yaml" \
+            "-f examples/eks/values-standalone.yaml" \
+            "--set controller.enabled=true --set extauthz.enabled=true --set extproc.enabled=true --set tetragon.enabled=true --set injector.enabled=true --set injector.tlsSecretName=webhook-tls --set monitoring.serviceMonitor.enabled=true --set monitoring.alertRules.enabled=true --set monitoring.grafanaDashboard.enabled=true"; do
+            echo "  rendering helm template $args"
+            # shellcheck disable=SC2086
+            helm template nullfield deploy/helm/nullfield --namespace zerotrust --include-crds $args | python3 -c '
+          import sys, yaml
+          docs = [d for d in yaml.safe_load_all(sys.stdin) if d is not None]
+          assert len(docs) >= 3, f"expected >=3 rendered manifests, got {len(docs)}"
+          for d in docs:
+              assert "apiVersion" in d and "kind" in d, f"malformed manifest: {d}"
+          '
+          done
+
+          if helm template nullfield deploy/helm/nullfield --set extproc.enabled=true --set extproc.replicas=2 >/dev/null 2>&1; then
+            echo "::error::expected helm template to fail when extproc.replicas > 1 without signingKeySecret.name"
+            exit 1
+          fi
+          echo "OK — Helm chart lints, renders valid manifests, and enforces multi-replica signing key"
 
   demos:
     name: Tier 1 demos

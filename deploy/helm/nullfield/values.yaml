@@ -8,6 +8,16 @@ controller:
   grpcPort: 9092
   adminPort: 9093
   healthPort: 9091
+  crdWatch:
+    enabled: true
+    # Empty watches all namespaces; set a namespace to scope reconciliation.
+    namespace: ""
+    interval: "15s"
+    activeTargetConfigMap: ""
+    activeTargetKey: "policy.yaml"
+    activeTargetLabel: ""
+  alerting:
+    webhook: ""
   resources:
     requests:
       cpu: 100m
@@ -15,11 +25,160 @@ controller:
     limits:
       cpu: 500m
       memory: 256Mi
-  alerting:
-    webhook: ""
-    slack:
-      channel: ""
-      token: ""
+
+extauthz:
+  enabled: false
+  replicas: 1
+  image:
+    repository: ghcr.io/babywyrm/nullfield-extauthz
+    tag: latest
+    pullPolicy: IfNotPresent
+  # observe | enforce | no-op
+  mode: observe
+  listenPort: 9191
+  metricsPort: 9192
+  logPeer: false
+  # Defaults to controller Service when controller.enabled=true; override for external controller.
+  controllerAddr: ""
+  kubeEvents: false
+  signalWebhook:
+    url: ""
+    secretName: ""
+    secretKey: "webhook-secret"
+    events: ""
+  # Mount an already-reconciled ConfigMap (e.g. nullfield-flow-<name>), or render inline policy/tools.
+  existingPolicyConfigMap: ""
+  policyFile: ""
+  registryFile: ""
+  policy: |
+    apiVersion: nullfield.io/v1alpha1
+    kind: NullfieldPolicy
+    metadata:
+      name: extauthz-default
+    spec:
+      rules:
+        - id: default-deny
+          action: DENY
+          toolNames: ["*"]
+      audit:
+        logLevel: FULL
+  tools: ""
+  # Map of <filename.yaml>: <OperationMap YAML>, or mount an existing ConfigMap.
+  existingOperationsConfigMap: ""
+  operations: {}
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+extproc:
+  enabled: false
+  replicas: 1
+  image:
+    repository: ghcr.io/babywyrm/nullfield-extproc
+    tag: latest
+    pullPolicy: IfNotPresent
+  grpcPort: 9193
+  httpPort: 9194
+  issuer: "https://extproc.nullfield.internal"
+  audience: "cluster.local"
+  ttl: "60s"
+  keyId: ""
+  # Required when replicas > 1 so all replicas sign Txn-Intent with the same key and serve identical JWKS.
+  signingKeySecret:
+    name: ""
+    key: "signing-key.pem"
+  # Optional NullfieldPolicy ConfigMap mount when extproc should also verify Txn-Token on RequestHeaders.
+  existingPolicyConfigMap: ""
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+tetragon:
+  enabled: false
+  image:
+    repository: ghcr.io/babywyrm/nullfield-tetragon
+    tag: latest
+    pullPolicy: IfNotPresent
+  # observe | enforce
+  mode: observe
+  socketDir: "/var/run/tetragon"
+  healthPort: 9192
+  trustDomain: "cluster.local"
+  taintTTL: "15m"
+  allowNamespaces: ""
+  denyNamespaces: "kube-system,istio-system,gatekeeper-system,envoy-gateway-system,envoy-ai-gateway-system"
+  # Defaults to controller Service when controller.enabled=true.
+  controllerAddr: ""
+  kubeEvents: true
+  signalWebhook:
+    url: ""
+    secretName: ""
+    secretKey: "webhook-secret"
+    events: ""
+  # Mount an AgenticFlow ConfigMap (e.g. nullfield-flow-<name>), or render inline host policy.
+  existingPolicyConfigMap: ""
+  policy: |
+    apiVersion: nullfield.io/v1alpha1
+    kind: NullfieldPolicy
+    metadata:
+      name: tetragon-default
+    spec:
+      rules:
+        - id: deny-unexpected-shell-exec
+          action: DENY
+          celExpression: 'request.transport == "D" && !request.arguments.in_init_tree && request.target in ["/bin/sh", "/bin/bash", "/usr/bin/sh", "/usr/bin/bash"]'
+          reason: "interactive shell outside container entrypoint"
+        - id: allow-other-host-events
+          action: ALLOW
+          celExpression: 'request.transport in ["B", "C", "D"]'
+  nodeSelector: {}
+  # Tolerate tainted worker / GPU / agent node pools on EKS, GKE, and AKS by default.
+  tolerations:
+    - operator: Exists
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 300m
+      memory: 256Mi
+
+injector:
+  enabled: false
+  replicas: 1
+  image:
+    repository: ghcr.io/babywyrm/nullfield-injector
+    tag: latest
+    pullPolicy: IfNotPresent
+  listenPort: 8443
+  tlsSecretName: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
 
 sidecar:
   image:
@@ -28,6 +187,17 @@ sidecar:
     pullPolicy: IfNotPresent
   listenPort: 9090
   adminPort: 9091
+  intentSigner:
+    enabled: false
+    issuer: "https://proxy.nullfield.internal"
+    audience: "cluster.local"
+    ttl: "60s"
+    keyId: ""
+    keyFile: ""
+  vault:
+    addr: ""
+    role: ""
+    authMethod: ""
   resources:
     requests:
       cpu: 50m
@@ -79,6 +249,7 @@ monitoring:
     enabled: false
 
 mesh:
+  # none | istio | istio-ambient | linkerd | cilium
   provider: "none"
 
 serviceAccount:

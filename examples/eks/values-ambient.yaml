@@ -1,0 +1,99 @@
+# Helm values for Amazon EKS (AL2023 / Bottlerocket, x86_64 & Graviton arm64)
+# running Istio ambient mode + Cilium Tetragon.
+#
+# Prerequisites before `helm upgrade --install`:
+#   1. Shared signing key Secret for multi-replica nullfield-extproc:
+#        openssl genpkey -algorithm Ed25519 -out /tmp/signing-key.pem
+#        kubectl -n zerotrust create secret generic nullfield-intent-signing-key \
+#          --from-file=signing-key.pem=/tmp/signing-key.pem
+#        rm -f /tmp/signing-key.pem
+#   2. Apply examples/eks/agentic-flow-incident-responder.yaml (reconciles
+#      ConfigMap/nullfield-flow-incident-responder + NetworkPolicy +
+#      TracingPolicyNamespaced).
+
+controller:
+  enabled: true
+  replicas: 1
+  crdWatch:
+    enabled: true
+    namespace: ""
+    interval: "15s"
+
+extauthz:
+  enabled: true
+  replicas: 2
+  mode: enforce
+  logPeer: true
+  kubeEvents: true
+  # Consume the NullfieldPolicy + ToolRegistry compiled from AgenticFlow.
+  existingPolicyConfigMap: "nullfield-flow-incident-responder"
+  operations:
+    github.yaml: |
+      target: api.github.com
+      operations:
+        - name: repos.get
+          method: GET
+          path: /repos/{owner}/{repo}
+        - name: repos.delete
+          method: DELETE
+          path: /repos/{owner}/{repo}
+        - name: issues.create
+          method: POST
+          path: /repos/{owner}/{repo}/issues
+        - name: pulls.create
+          method: POST
+          path: /repos/{owner}/{repo}/pulls
+        - name: pulls.merge
+          method: PUT
+          path: /repos/{owner}/{repo}/pulls/{number}/merge
+    pagerduty.yaml: |
+      target: api.pagerduty.com
+      operations:
+        - name: incidents.list
+          method: GET
+          path: /incidents
+        - name: incidents.update
+          method: PUT
+          path: /incidents/{id}
+  serviceAccount:
+    create: true
+    annotations: {}
+      # eks.amazonaws.com/role-arn: arn:aws:iam::<ACCOUNT_ID>:role/nullfield-extauthz
+
+extproc:
+  enabled: true
+  replicas: 2
+  issuer: "https://extproc.nullfield.internal"
+  audience: "cluster.local"
+  ttl: "60s"
+  # Required when replicas > 1 so every replica serves identical JWKS.
+  signingKeySecret:
+    name: "nullfield-intent-signing-key"
+    key: "signing-key.pem"
+  existingPolicyConfigMap: "nullfield-flow-incident-responder"
+
+tetragon:
+  enabled: true
+  mode: enforce
+  socketDir: /var/run/tetragon
+  trustDomain: cluster.local
+  taintTTL: 15m
+  denyNamespaces: "kube-system,istio-system,zerotrust"
+  kubeEvents: true
+  existingPolicyConfigMap: "nullfield-flow-incident-responder"
+  tolerations:
+    - operator: Exists
+
+targets: []
+
+mesh:
+  provider: istio-ambient
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+    interval: 15s
+  alertRules:
+    enabled: true
+  grafanaDashboard:
+    enabled: true

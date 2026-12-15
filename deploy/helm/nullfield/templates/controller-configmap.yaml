@@ -11,13 +11,21 @@ data:
   NULLFIELD_CONTROLLER_GRPC_ADDR: ":{{ .Values.controller.grpcPort }}"
   NULLFIELD_CONTROLLER_ADMIN_ADDR: ":{{ .Values.controller.adminPort }}"
   NULLFIELD_CONTROLLER_HEALTH_ADDR: ":{{ .Values.controller.healthPort }}"
+  NULLFIELD_CRD_WATCH: {{ .Values.controller.crdWatch.enabled | quote }}
+  {{- if .Values.controller.crdWatch.namespace }}
+  NULLFIELD_CRD_WATCH_NAMESPACE: {{ .Values.controller.crdWatch.namespace | quote }}
+  {{- end }}
+  {{- if .Values.controller.crdWatch.interval }}
+  NULLFIELD_CRD_WATCH_INTERVAL: {{ .Values.controller.crdWatch.interval | quote }}
+  {{- end }}
+  {{- if .Values.controller.crdWatch.activeTargetConfigMap }}
+  NULLFIELD_ACTIVE_TARGET_CM: {{ .Values.controller.crdWatch.activeTargetConfigMap | quote }}
+  NULLFIELD_ACTIVE_TARGET_KEY: {{ .Values.controller.crdWatch.activeTargetKey | default "policy.yaml" | quote }}
+  {{- end }}
+  {{- if .Values.controller.crdWatch.activeTargetLabel }}
+  NULLFIELD_ACTIVE_TARGET_LABEL: {{ .Values.controller.crdWatch.activeTargetLabel | quote }}
+  {{- end }}
   {{- if .Values.controller.alerting.webhook }}
   NULLFIELD_ALERTING_WEBHOOK: {{ .Values.controller.alerting.webhook | quote }}
-  {{- end }}
-  {{- if .Values.controller.alerting.slack.channel }}
-  NULLFIELD_ALERTING_SLACK_CHANNEL: {{ .Values.controller.alerting.slack.channel | quote }}
-  {{- end }}
-  {{- if .Values.controller.alerting.slack.token }}
-  NULLFIELD_ALERTING_SLACK_TOKEN: {{ .Values.controller.alerting.slack.token | quote }}
   {{- end }}
 {{- end }}

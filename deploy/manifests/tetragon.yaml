@@ -1,0 +1,141 @@
+# nullfield-tetragon: node-local DaemonSet that consumes Cilium Tetragon's
+# GetEvents Unix socket, resolves (namespace, pod, uid) to the pod's SPIFFE
+# ServiceAccount, evaluates Transport B/C/D host rules, emits HostTainted
+# signals, and syncs posture taints across nodes via nullfield-controller.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nullfield-tetragon
+  namespace: zerotrust
+  labels:
+    app.kubernetes.io/name: nullfield-tetragon
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nullfield-tetragon
+  labels:
+    app.kubernetes.io/name: nullfield-tetragon
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nullfield-tetragon
+  labels:
+    app.kubernetes.io/name: nullfield-tetragon
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: nullfield-tetragon
+subjects:
+  - kind: ServiceAccount
+    name: nullfield-tetragon
+    namespace: zerotrust
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nullfield-tetragon-policy
+  namespace: zerotrust
+data:
+  policy.yaml: |
+    apiVersion: nullfield.io/v1alpha1
+    kind: NullfieldPolicy
+    metadata:
+      name: tetragon-host-posture
+    spec:
+      rules:
+        - id: deny-unexpected-shell-exec
+          action: DENY
+          celExpression: 'request.transport == "D" && !request.arguments.in_init_tree && request.target in ["/bin/sh", "/bin/bash", "/usr/bin/sh", "/usr/bin/bash"]'
+          reason: "interactive shell outside container entrypoint"
+        - id: allow-other-host-events
+          action: ALLOW
+          celExpression: 'request.transport in ["B", "C", "D"]'
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: nullfield-tetragon
+  namespace: zerotrust
+  labels:
+    app.kubernetes.io/name: nullfield-tetragon
+spec:
+  selector:
+    matchLabels:
+      app: nullfield-tetragon
+  template:
+    metadata:
+      labels:
+        app: nullfield-tetragon
+        app.kubernetes.io/name: nullfield-tetragon
+        istio.io/dataplane-mode: none
+    spec:
+      serviceAccountName: nullfield-tetragon
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: tetragon-adapter
+          image: ghcr.io/babywyrm/nullfield-tetragon:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: metrics, containerPort: 9192, protocol: TCP}
+          env:
+            - {name: NULLFIELD_TETRAGON_ADDR, value: "unix:///var/run/tetragon/tetragon.sock"}
+            - {name: NULLFIELD_TETRAGON_MODE, value: "observe"}
+            - {name: NULLFIELD_TETRAGON_HEALTH_ADDR, value: ":9192"}
+            - {name: NULLFIELD_POLICY_PATH, value: "/etc/nullfield/policy.yaml"}
+            - {name: NULLFIELD_CONTROLLER_ADDR, value: "nullfield-controller.zerotrust.svc.cluster.local:9092"}
+            - {name: NULLFIELD_SIGNAL_KUBE_EVENTS, value: "true"}
+          volumeMounts:
+            - {name: tetragon-sock, mountPath: /var/run/tetragon}
+            - {name: policy, mountPath: /etc/nullfield, readOnly: true}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: tetragon-sock
+          hostPath:
+            path: /var/run/tetragon
+            type: Directory
+        - name: policy
+          configMap:
+            name: nullfield-tetragon-policy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nullfield-tetragon
+  namespace: zerotrust
+  labels:
+    app.kubernetes.io/name: nullfield-tetragon
+    istio.io/use-waypoint: none
+spec:
+  selector:
+    app: nullfield-tetragon
+  ports:
+    - {name: metrics, port: 9192, targetPort: metrics, appProtocol: http}

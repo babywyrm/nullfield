@@ -44,11 +44,15 @@ type FlowSpec struct {
 	Mesh              *MeshSpec                 `json:"mesh,omitempty" yaml:"mesh,omitempty"`
 	Host              *HostSpec                 `json:"host,omitempty" yaml:"host,omitempty"`
 	GeneratedControls *GeneratedControlsSpec    `json:"generatedControls,omitempty" yaml:"generatedControls,omitempty"`
-	Credentials       []FlowCredential          `json:"credentials,omitempty" yaml:"credentials,omitempty"`
-	Identity          *v1alpha1.IdentityConfig  `json:"identity,omitempty" yaml:"identity,omitempty"`
-	Integrity         *v1alpha1.IntegrityConfig `json:"integrity,omitempty" yaml:"integrity,omitempty"`
-	Anomaly           *v1alpha1.AnomalyConfig   `json:"anomaly,omitempty" yaml:"anomaly,omitempty"`
-	Audit             v1alpha1.AuditConfig      `json:"audit,omitempty" yaml:"audit,omitempty"`
+	Credentials       []FlowCredential              `json:"credentials,omitempty" yaml:"credentials,omitempty"`
+	Identity          *v1alpha1.IdentityConfig      `json:"identity,omitempty" yaml:"identity,omitempty"`
+	RunToken          *v1alpha1.RunTokenConfig      `json:"runToken,omitempty" yaml:"runToken,omitempty"`
+	HTTPSignature     *v1alpha1.HTTPSignatureConfig `json:"httpSignature,omitempty" yaml:"httpSignature,omitempty"`
+	IntentToken       *v1alpha1.IntentTokenConfig   `json:"intentToken,omitempty" yaml:"intentToken,omitempty"`
+	Integrity         *v1alpha1.IntegrityConfig     `json:"integrity,omitempty" yaml:"integrity,omitempty"`
+	Anomaly           *v1alpha1.AnomalyConfig       `json:"anomaly,omitempty" yaml:"anomaly,omitempty"`
+	CircuitBreaker    v1alpha1.CircuitBreaker       `json:"circuitBreaker,omitempty" yaml:"circuitBreaker,omitempty"`
+	Audit             v1alpha1.AuditConfig          `json:"audit,omitempty" yaml:"audit,omitempty"`
 	Tools             []FlowTool                `json:"tools" yaml:"tools"`
 }
 
@@ -497,12 +501,16 @@ func Compile(doc AgenticFlow) (Artifacts, error) {
 			Kind:       KindNullfieldPolicy,
 			Metadata:   metadata,
 			Spec: v1alpha1.NullfieldPolicySpec{
-				Selector:  doc.Spec.Selector,
-				Identity:  doc.Spec.Identity,
-				Integrity: doc.Spec.Integrity,
-				Anomaly:   doc.Spec.Anomaly,
-				Audit:     doc.Spec.Audit,
-				Rules:     rules,
+				Selector:       doc.Spec.Selector,
+				Identity:       doc.Spec.Identity,
+				RunToken:       doc.Spec.RunToken,
+				HTTPSignature:  doc.Spec.HTTPSignature,
+				IntentToken:    doc.Spec.IntentToken,
+				Integrity:      doc.Spec.Integrity,
+				Anomaly:        doc.Spec.Anomaly,
+				CircuitBreaker: doc.Spec.CircuitBreaker,
+				Audit:          doc.Spec.Audit,
+				Rules:          rules,
 			},
 		},
 		Registry: v1alpha1.ToolRegistry{

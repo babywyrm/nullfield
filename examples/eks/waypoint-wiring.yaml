@@ -1,0 +1,141 @@
+# Istio ambient waypoint + nullfield Envoy wiring for an `agents` namespace.
+#
+# Prerequisites:
+#   1. Register `nullfield-ext-authz` in Istio's `meshConfig.extensionProviders`
+#      (see `examples/eks/README.md`).
+#   2. Label the workload namespace for ambient + waypoint capture:
+#        kubectl label namespace agents \
+#          istio.io/dataplane-mode=ambient \
+#          istio.io/use-waypoint=agents-waypoint
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: agents-waypoint
+  namespace: agents
+  labels:
+    istio.io/waypoint-for: all
+spec:
+  gatewayClassName: istio-waypoint
+  listeners:
+    - name: mesh
+      port: 15008
+      protocol: HBONE
+---
+# Bind CUSTOM ext_authz to the waypoint Gateway (`targetRefs`), never to L4 ztunnel.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: nullfield-ext-authz
+  namespace: agents
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agents-waypoint
+  action: CUSTOM
+  provider:
+    name: nullfield-ext-authz
+  rules:
+    - to:
+        - operation:
+            methods: ["GET", "POST", "PUT", "PATCH", "DELETE"]
+---
+# Bridge Istio's HBONE `io.istio.peer_principal` filter state into
+# `x-nullfield-peer-principal` after stripping any client-supplied header.
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: nullfield-peer-principal
+  namespace: agents
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agents-waypoint
+  configPatches:
+    - applyTo: HTTP_FILTER
+      match:
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.ext_authz
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: nullfield.peer_principal
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+            default_source_code:
+              inline_string: |
+                local HEADER = "x-nullfield-peer-principal"
+                function envoy_on_request(handle)
+                  pcall(function()
+                    handle:headers():remove(HEADER)
+                    local principal = nil
+                    local fs = handle:streamInfo():filterState()
+                    if fs ~= nil then
+                      local v = fs:get("io.istio.peer_principal")
+                      if v ~= nil and v ~= "" then
+                        principal = v
+                      end
+                    end
+                    if principal == nil then
+                      local ssl = handle:streamInfo():downstreamSslConnection()
+                      if ssl ~= nil then
+                        local sans = ssl:uriSanPeerCertificate()
+                        if sans ~= nil and #sans > 0 then
+                          principal = sans[1]
+                        end
+                      end
+                    end
+                    if principal ~= nil and principal ~= "" then
+                      handle:headers():add(HEADER, principal)
+                    end
+                  end)
+                end
+---
+# Insert `nullfield-extproc` between `nullfield.peer_principal` and `ext_authz`
+# so LLM inference responses (`Transport E`, JSON and SSE) receive signed
+# `Txn-Intent` JWS receipts and spoofed upstream `Txn-Intent` headers are stripped.
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: nullfield-extproc
+  namespace: agents
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agents-waypoint
+  configPatches:
+    - applyTo: HTTP_FILTER
+      match:
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: nullfield.peer_principal
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: nullfield.ext_proc
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            failure_mode_allow: false
+            allow_mode_override: true
+            message_timeout: 15s
+            processing_mode:
+              request_header_mode: SEND
+              response_header_mode: SEND
+              request_body_mode: NONE
+              response_body_mode: NONE
+              request_trailer_mode: SKIP
+              response_trailer_mode: SKIP
+            grpc_service:
+              google_grpc:
+                target_uri: nullfield-extproc.zerotrust.svc.cluster.local:9193
+                stat_prefix: nullfield_extproc
+              timeout: 15s

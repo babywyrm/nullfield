@@ -725,3 +725,56 @@ func TestCompileFlowRejectsInvalidHostIntent(t *testing.T) {
 		})
 	}
 }
+
+func TestCompileFlowPreservesCryptographicBindings(t *testing.T) {
+	raw := []byte(`
+apiVersion: nullfield.io/v1alpha1
+kind: AgenticFlow
+metadata:
+  name: eks-responder
+  namespace: agents
+spec:
+  selector:
+    matchLabels:
+      app: incident-responder
+  runToken:
+    jwksUri: "http://txn-issuer.zerotrust.svc.cluster.local:8080/.well-known/jwks.json"
+    audience: "cluster.local"
+  httpSignature:
+    jwksUri: "http://pop-jwks.zerotrust.svc.cluster.local:8080/.well-known/jwks.json"
+    required: true
+    maxAge: "30s"
+  intentToken:
+    jwksUri: "http://nullfield-extproc.zerotrust.svc.cluster.local:9194/.well-known/jwks.json"
+    audience: "cluster.local"
+    issuer: "https://extproc.nullfield.internal"
+  circuitBreaker:
+    maxToolCallsPerSession: 40
+    maxSessionDuration: 10m
+  tools:
+    - name: mcp-pagerduty.list_incidents
+      action: ALLOW
+`)
+	doc, err := LoadYAML(raw)
+	if err != nil {
+		t.Fatalf("LoadYAML: %v", err)
+	}
+	artifacts, err := Compile(doc)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	spec := artifacts.Policy.Spec
+	if spec.RunToken == nil || spec.RunToken.Audience != "cluster.local" {
+		t.Fatalf("expected RunToken preserved, got %+v", spec.RunToken)
+	}
+	if spec.HTTPSignature == nil || !spec.HTTPSignature.Required || spec.HTTPSignature.MaxAge != "30s" {
+		t.Fatalf("expected HTTPSignature preserved, got %+v", spec.HTTPSignature)
+	}
+	if spec.IntentToken == nil || spec.IntentToken.Issuer != "https://extproc.nullfield.internal" {
+		t.Fatalf("expected IntentToken preserved, got %+v", spec.IntentToken)
+	}
+	if spec.CircuitBreaker.MaxToolCallsPerSession != 40 {
+		t.Fatalf("expected CircuitBreaker preserved, got %+v", spec.CircuitBreaker)
+	}
+}
+

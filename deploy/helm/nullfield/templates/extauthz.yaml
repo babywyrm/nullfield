@@ -1,0 +1,252 @@
+{{- if .Values.extauthz.enabled }}
+{{- $fullname := include "nullfield.fullname" . -}}
+{{- $saName := default (printf "%s-extauthz" $fullname) .Values.extauthz.serviceAccount.name -}}
+{{- $ctrlAddr := .Values.extauthz.controllerAddr -}}
+{{- if and (not $ctrlAddr) .Values.controller.enabled -}}
+{{- $ctrlAddr = printf "%s-controller.%s.svc.cluster.local:%v" $fullname .Release.Namespace .Values.controller.grpcPort -}}
+{{- end -}}
+{{- $policyCM := default (printf "%s-extauthz-policy" $fullname) .Values.extauthz.existingPolicyConfigMap -}}
+{{- $hasRegistry := or (ne .Values.extauthz.existingPolicyConfigMap "") (ne .Values.extauthz.registryFile "") (ne .Values.extauthz.tools "") -}}
+{{- $hasOps := or (ne .Values.extauthz.existingOperationsConfigMap "") (gt (len .Values.extauthz.operations) 0) -}}
+{{- $opsCM := default (printf "%s-extauthz-operations" $fullname) .Values.extauthz.existingOperationsConfigMap -}}
+{{- if .Values.extauthz.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $saName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extauthz
+  {{- with .Values.extauthz.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+{{- end }}
+{{- if .Values.extauthz.kubeEvents }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}-extauthz
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extauthz
+rules:
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fullname }}-extauthz
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extauthz
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fullname }}-extauthz
+subjects:
+  - kind: ServiceAccount
+    name: {{ $saName }}
+    namespace: {{ .Release.Namespace }}
+---
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-extauthz-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extauthz
+data:
+  NULLFIELD_EXTAUTHZ_LISTEN_ADDR: ":{{ .Values.extauthz.listenPort }}"
+  NULLFIELD_EXTAUTHZ_METRICS_ADDR: ":{{ .Values.extauthz.metricsPort }}"
+  NULLFIELD_EXTAUTHZ_MODE: {{ .Values.extauthz.mode | quote }}
+  NULLFIELD_EXTAUTHZ_LOG_PEER: {{ .Values.extauthz.logPeer | quote }}
+  NULLFIELD_POLICY_PATH: "/etc/nullfield/policy.yaml"
+  {{- if $hasRegistry }}
+  NULLFIELD_REGISTRY_PATH: "/etc/nullfield/tools.yaml"
+  {{- end }}
+  {{- if $hasOps }}
+  NULLFIELD_OPERATIONS_DIR: "/etc/nullfield/operations"
+  {{- end }}
+  {{- if $ctrlAddr }}
+  NULLFIELD_CONTROLLER_ADDR: {{ $ctrlAddr | quote }}
+  {{- end }}
+  NULLFIELD_AUDIT_LOG_LEVEL: {{ .Values.audit.logLevel | quote }}
+  {{- if .Values.audit.otelEndpoint }}
+  NULLFIELD_AUDIT_ENDPOINT: {{ .Values.audit.otelEndpoint | quote }}
+  {{- end }}
+  {{- if .Values.extauthz.kubeEvents }}
+  NULLFIELD_SIGNAL_KUBE_EVENTS: "true"
+  {{- end }}
+  {{- if .Values.extauthz.signalWebhook.url }}
+  NULLFIELD_SIGNAL_WEBHOOK_URL: {{ .Values.extauthz.signalWebhook.url | quote }}
+  NULLFIELD_SIGNAL_WEBHOOK_SECRET_FILE: "/etc/nullfield/webhook/{{ .Values.extauthz.signalWebhook.secretKey | default "webhook-secret" }}"
+  {{- end }}
+  {{- if .Values.extauthz.signalWebhook.events }}
+  NULLFIELD_SIGNAL_EVENTS: {{ .Values.extauthz.signalWebhook.events | quote }}
+  {{- end }}
+{{- if not .Values.extauthz.existingPolicyConfigMap }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $policyCM }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extauthz
+data:
+  policy.yaml: |
+    {{- if .Values.extauthz.policyFile }}
+    {{- .Files.Get .Values.extauthz.policyFile | nindent 4 }}
+    {{- else }}
+    {{- .Values.extauthz.policy | nindent 4 }}
+    {{- end }}
+  {{- if or .Values.extauthz.registryFile .Values.extauthz.tools }}
+  tools.yaml: |
+    {{- if .Values.extauthz.registryFile }}
+    {{- .Files.Get .Values.extauthz.registryFile | nindent 4 }}
+    {{- else }}
+    {{- .Values.extauthz.tools | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if and (not .Values.extauthz.existingOperationsConfigMap) (gt (len .Values.extauthz.operations) 0) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $opsCM }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extauthz
+data:
+  {{- range $k, $v := .Values.extauthz.operations }}
+  {{ $k }}: |
+    {{- $v | nindent 4 }}
+  {{- end }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-extauthz
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extauthz
+spec:
+  replicas: {{ .Values.extauthz.replicas }}
+  selector:
+    matchLabels:
+      {{- include "nullfield.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: extauthz
+  template:
+    metadata:
+      labels:
+        {{- include "nullfield.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: extauthz
+        istio.io/dataplane-mode: none
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.extauthz.metricsPort | quote }}
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: {{ $saName }}
+      containers:
+        - name: extauthz
+          image: "{{ .Values.extauthz.image.repository }}:{{ .Values.extauthz.image.tag }}"
+          imagePullPolicy: {{ .Values.extauthz.image.pullPolicy }}
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.extauthz.listenPort }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.extauthz.metricsPort }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ $fullname }}-extauthz-config
+          volumeMounts:
+            - name: policy
+              mountPath: /etc/nullfield
+              readOnly: true
+            {{- if $hasOps }}
+            - name: operations
+              mountPath: /etc/nullfield/operations
+              readOnly: true
+            {{- end }}
+            {{- if .Values.extauthz.signalWebhook.secretName }}
+            - name: webhook-secret
+              mountPath: /etc/nullfield/webhook
+              readOnly: true
+            {{- end }}
+          readinessProbe:
+            grpc:
+              port: {{ .Values.extauthz.listenPort }}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            grpc:
+              port: {{ .Values.extauthz.listenPort }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.extauthz.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: policy
+          configMap:
+            name: {{ $policyCM }}
+        {{- if $hasOps }}
+        - name: operations
+          configMap:
+            name: {{ $opsCM }}
+        {{- end }}
+        {{- if .Values.extauthz.signalWebhook.secretName }}
+        - name: webhook-secret
+          secret:
+            secretName: {{ .Values.extauthz.signalWebhook.secretName }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-extauthz
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extauthz
+    istio.io/use-waypoint: none
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "nullfield.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: extauthz
+  ports:
+    - name: grpc
+      port: {{ .Values.extauthz.listenPort }}
+      targetPort: grpc
+      protocol: TCP
+      appProtocol: grpc
+    - name: metrics
+      port: {{ .Values.extauthz.metricsPort }}
+      targetPort: metrics
+      protocol: TCP
+      appProtocol: http
+{{- end }}

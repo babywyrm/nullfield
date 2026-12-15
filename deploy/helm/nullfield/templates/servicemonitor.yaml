@@ -17,7 +17,17 @@ spec:
       path: /metrics
       interval: {{ .Values.monitoring.serviceMonitor.interval }}
     {{- if .Values.controller.enabled }}
-    - port: admin
+    - port: health
+      path: /metrics
+      interval: {{ .Values.monitoring.serviceMonitor.interval }}
+    {{- end }}
+    {{- if or .Values.extauthz.enabled .Values.tetragon.enabled }}
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.monitoring.serviceMonitor.interval }}
+    {{- end }}
+    {{- if .Values.extproc.enabled }}
+    - port: http
       path: /metrics
       interval: {{ .Values.monitoring.serviceMonitor.interval }}
     {{- end }}

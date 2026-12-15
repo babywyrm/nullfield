@@ -1,0 +1,223 @@
+{{- if .Values.tetragon.enabled }}
+{{- $fullname := include "nullfield.fullname" . -}}
+{{- $saName := default (printf "%s-tetragon" $fullname) .Values.tetragon.serviceAccount.name -}}
+{{- $ctrlAddr := .Values.tetragon.controllerAddr -}}
+{{- if and (not $ctrlAddr) .Values.controller.enabled -}}
+{{- $ctrlAddr = printf "%s-controller.%s.svc.cluster.local:%v" $fullname .Release.Namespace .Values.controller.grpcPort -}}
+{{- end -}}
+{{- $policyCM := default (printf "%s-tetragon-policy" $fullname) .Values.tetragon.existingPolicyConfigMap -}}
+{{- if .Values.tetragon.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $saName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tetragon
+  {{- with .Values.tetragon.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}-tetragon
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tetragon
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  {{- if .Values.tetragon.kubeEvents }}
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fullname }}-tetragon
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tetragon
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fullname }}-tetragon
+subjects:
+  - kind: ServiceAccount
+    name: {{ $saName }}
+    namespace: {{ .Release.Namespace }}
+{{- if not .Values.tetragon.existingPolicyConfigMap }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $policyCM }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tetragon
+data:
+  policy.yaml: |
+    {{- .Values.tetragon.policy | nindent 4 }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $fullname }}-tetragon
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tetragon
+spec:
+  selector:
+    matchLabels:
+      {{- include "nullfield.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: tetragon
+  template:
+    metadata:
+      labels:
+        {{- include "nullfield.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: tetragon
+        istio.io/dataplane-mode: none
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.tetragon.healthPort | quote }}
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: {{ $saName }}
+      {{- with .Values.tetragon.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tetragon.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: tetragon-adapter
+          image: "{{ .Values.tetragon.image.repository }}:{{ .Values.tetragon.image.tag }}"
+          imagePullPolicy: {{ .Values.tetragon.image.pullPolicy }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.tetragon.healthPort }}
+              protocol: TCP
+          env:
+            - name: NULLFIELD_TETRAGON_ADDR
+              value: "unix://{{ .Values.tetragon.socketDir }}/tetragon.sock"
+            - name: NULLFIELD_TETRAGON_MODE
+              value: {{ .Values.tetragon.mode | quote }}
+            - name: NULLFIELD_TETRAGON_HEALTH_ADDR
+              value: ":{{ .Values.tetragon.healthPort }}"
+            - name: NULLFIELD_POLICY_PATH
+              value: "/etc/nullfield/policy.yaml"
+            - name: NULLFIELD_TRUST_DOMAIN
+              value: {{ .Values.tetragon.trustDomain | quote }}
+            - name: NULLFIELD_TAINT_TTL
+              value: {{ .Values.tetragon.taintTTL | quote }}
+            {{- if .Values.tetragon.allowNamespaces }}
+            - name: NULLFIELD_TETRAGON_ALLOW_NAMESPACES
+              value: {{ .Values.tetragon.allowNamespaces | quote }}
+            {{- end }}
+            {{- if .Values.tetragon.denyNamespaces }}
+            - name: NULLFIELD_TETRAGON_DENY_NAMESPACES
+              value: {{ .Values.tetragon.denyNamespaces | quote }}
+            {{- end }}
+            {{- if $ctrlAddr }}
+            - name: NULLFIELD_CONTROLLER_ADDR
+              value: {{ $ctrlAddr | quote }}
+            {{- end }}
+            {{- if .Values.audit.otelEndpoint }}
+            - name: NULLFIELD_AUDIT_ENDPOINT
+              value: {{ .Values.audit.otelEndpoint | quote }}
+            {{- end }}
+            {{- if .Values.tetragon.kubeEvents }}
+            - name: NULLFIELD_SIGNAL_KUBE_EVENTS
+              value: "true"
+            {{- end }}
+            {{- if .Values.tetragon.signalWebhook.url }}
+            - name: NULLFIELD_SIGNAL_WEBHOOK_URL
+              value: {{ .Values.tetragon.signalWebhook.url | quote }}
+            - name: NULLFIELD_SIGNAL_WEBHOOK_SECRET_FILE
+              value: "/etc/nullfield/webhook/{{ .Values.tetragon.signalWebhook.secretKey | default "webhook-secret" }}"
+            {{- end }}
+            {{- if .Values.tetragon.signalWebhook.events }}
+            - name: NULLFIELD_SIGNAL_EVENTS
+              value: {{ .Values.tetragon.signalWebhook.events | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: tetragon-sock
+              mountPath: {{ .Values.tetragon.socketDir }}
+            - name: policy
+              mountPath: /etc/nullfield
+              readOnly: true
+            {{- if .Values.tetragon.signalWebhook.secretName }}
+            - name: webhook-secret
+              mountPath: /etc/nullfield/webhook
+              readOnly: true
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.tetragon.resources | nindent 12 }}
+          securityContext:
+            # Cilium Tetragon creates /var/run/tetragon/tetragon.sock as root:root 0600.
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: tetragon-sock
+          hostPath:
+            path: {{ .Values.tetragon.socketDir }}
+            type: Directory
+        - name: policy
+          configMap:
+            name: {{ $policyCM }}
+        {{- if .Values.tetragon.signalWebhook.secretName }}
+        - name: webhook-secret
+          secret:
+            secretName: {{ .Values.tetragon.signalWebhook.secretName }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-tetragon
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tetragon
+    istio.io/use-waypoint: none
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "nullfield.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: tetragon
+  ports:
+    - name: metrics
+      port: {{ .Values.tetragon.healthPort }}
+      targetPort: metrics
+      protocol: TCP
+      appProtocol: http
+{{- end }}

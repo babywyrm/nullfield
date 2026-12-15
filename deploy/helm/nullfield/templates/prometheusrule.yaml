@@ -46,6 +46,33 @@ spec:
             summary: "nullfield anomaly detected"
             description: "Anomaly alert fired — check velocity, sequence, or drift events in audit logs."
 
+        - alert: NullfieldHostTainted
+          expr: increase(nullfield_anomaly_alerts_total{type="host_tainted"}[5m]) > 0
+          for: 0m
+          labels:
+            severity: critical
+          annotations:
+            summary: "nullfield kernel host posture tainted"
+            description: "Cilium Tetragon reported a forbidden binary exec, file access, or raw socket inside an agent pod."
+
+        - alert: NullfieldHTTPSignatureFailures
+          expr: rate(nullfield_http_signature_verifications_total{result!="valid"}[5m]) > 0.1
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "nullfield RFC 9421 PoP signature failures"
+            description: "HTTP Message Signature or Content-Digest verification is failing — check cnf.jkt binding or replay."
+
+        - alert: NullfieldIntentRefusals
+          expr: rate(nullfield_intent_verifications_total{result=~"mismatch|replayed|unbound|invalid"}[5m]) > 0
+          for: 0m
+          labels:
+            severity: critical
+          annotations:
+            summary: "nullfield Txn-Intent verification refused"
+            description: "Tool call arguments did not match an unspent LLM Txn-Intent JCS receipt or replayed a spent slot."
+
         - alert: NullfieldBudgetExhausted
           expr: rate(nullfield_tool_calls_total{reason_class="budget_exhausted"}[5m]) > 0
           for: 1m
@@ -53,5 +80,5 @@ spec:
             severity: info
           annotations:
             summary: "nullfield budget limits being hit"
-            description: "One or more identities are hitting budget limits — review quota configuration."
+            description: "One or more identities or runs are hitting budget limits — review quota configuration."
 {{- end }}

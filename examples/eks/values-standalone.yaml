@@ -1,0 +1,54 @@
+# Helm values for Amazon EKS WITHOUT a service mesh (standalone HTTP reverse
+# proxy + cluster controller + Cilium Tetragon host posture).
+#
+# In this topology:
+#   - `llm-gateway` fronts Bedrock / OpenAI / vLLM and mints `Txn-Intent`
+#     directly in `cmd/nullfield` (`sidecar.intentSigner.enabled: true`).
+#   - `mcp-gateway` fronts HTTP MCP servers (Jira, PagerDuty, Kibana, GitHub)
+#     and verifies RFC 9421 PoP + `Txn-Intent` + cluster posture taints.
+
+controller:
+  enabled: true
+  replicas: 1
+  crdWatch:
+    enabled: true
+    namespace: ""
+    interval: "15s"
+
+sidecar:
+  intentSigner:
+    enabled: true
+    issuer: "https://proxy.nullfield.internal"
+    audience: "cluster.local"
+    ttl: "60s"
+
+tetragon:
+  enabled: true
+  mode: enforce
+  socketDir: /var/run/tetragon
+  trustDomain: cluster.local
+  taintTTL: 15m
+  denyNamespaces: "kube-system,zerotrust"
+  kubeEvents: true
+
+targets:
+  - name: llm-gateway
+    namespace: zerotrust
+    upstreamAddr: "vllm.inference.svc.cluster.local:8000"
+    policyFile: files/examples/policy-minimal.yaml
+    registryFile: files/examples/tools-minimal.yaml
+  - name: mcp-gateway
+    namespace: zerotrust
+    upstreamAddr: "mcp-router.agents.svc.cluster.local:8080"
+    policyFile: files/examples/policy-minimal.yaml
+    registryFile: files/examples/tools-minimal.yaml
+
+mesh:
+  provider: none
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+    interval: 15s
+  alertRules:
+    enabled: true

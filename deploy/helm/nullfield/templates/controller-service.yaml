@@ -7,6 +7,7 @@ metadata:
   labels:
     {{- include "nullfield.labels" . | nindent 4 }}
     app.kubernetes.io/component: controller
+    istio.io/use-waypoint: none
 spec:
   type: ClusterIP
   selector:
@@ -17,12 +18,15 @@ spec:
       port: {{ .Values.controller.grpcPort }}
       targetPort: grpc
       protocol: TCP
+      appProtocol: grpc
     - name: admin
       port: {{ .Values.controller.adminPort }}
       targetPort: admin
       protocol: TCP
+      appProtocol: http
     - name: health
       port: {{ .Values.controller.healthPort }}
       targetPort: health
       protocol: TCP
+      appProtocol: http
 {{- end }}

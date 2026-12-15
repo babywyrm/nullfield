@@ -1,0 +1,160 @@
+{{- if .Values.extproc.enabled }}
+{{- if and (gt (int .Values.extproc.replicas) 1) (not .Values.extproc.signingKeySecret.name) -}}
+{{- fail "extproc.signingKeySecret.name is required when extproc.replicas > 1 so all replicas serve identical JWKS" -}}
+{{- end -}}
+{{- $fullname := include "nullfield.fullname" . -}}
+{{- $saName := default (printf "%s-extproc" $fullname) .Values.extproc.serviceAccount.name -}}
+{{- $keyEntry := default "signing-key.pem" .Values.extproc.signingKeySecret.key -}}
+{{- if .Values.extproc.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $saName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extproc
+  {{- with .Values.extproc.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-extproc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extproc
+spec:
+  replicas: {{ .Values.extproc.replicas }}
+  selector:
+    matchLabels:
+      {{- include "nullfield.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: extproc
+  template:
+    metadata:
+      labels:
+        {{- include "nullfield.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: extproc
+        istio.io/dataplane-mode: none
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.extproc.httpPort | quote }}
+        prometheus.io/path: "/metrics"
+    spec:
+      {{- if .Values.extproc.serviceAccount.create }}
+      serviceAccountName: {{ $saName }}
+      {{- else if .Values.extproc.serviceAccount.name }}
+      serviceAccountName: {{ .Values.extproc.serviceAccount.name }}
+      {{- end }}
+      containers:
+        - name: extproc
+          image: "{{ .Values.extproc.image.repository }}:{{ .Values.extproc.image.tag }}"
+          imagePullPolicy: {{ .Values.extproc.image.pullPolicy }}
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.extproc.grpcPort }}
+              protocol: TCP
+            - name: http
+              containerPort: {{ .Values.extproc.httpPort }}
+              protocol: TCP
+          env:
+            - name: NULLFIELD_EXTPROC_LISTEN_ADDR
+              value: ":{{ .Values.extproc.grpcPort }}"
+            - name: NULLFIELD_EXTPROC_HTTP_ADDR
+              value: ":{{ .Values.extproc.httpPort }}"
+            - name: NULLFIELD_INTENT_ISSUER
+              value: {{ .Values.extproc.issuer | quote }}
+            - name: NULLFIELD_INTENT_AUDIENCE
+              value: {{ .Values.extproc.audience | quote }}
+            - name: NULLFIELD_INTENT_TTL
+              value: {{ .Values.extproc.ttl | quote }}
+            {{- if .Values.extproc.keyId }}
+            - name: NULLFIELD_INTENT_KID
+              value: {{ .Values.extproc.keyId | quote }}
+            {{- end }}
+            {{- if .Values.extproc.signingKeySecret.name }}
+            - name: NULLFIELD_INTENT_KEY_FILE
+              value: "/etc/nullfield/intent-key/{{ $keyEntry }}"
+            {{- end }}
+            {{- if .Values.extproc.existingPolicyConfigMap }}
+            - name: NULLFIELD_POLICY_PATH
+              value: "/etc/nullfield/policy.yaml"
+            {{- end }}
+          {{- if or .Values.extproc.signingKeySecret.name .Values.extproc.existingPolicyConfigMap }}
+          volumeMounts:
+            {{- if .Values.extproc.signingKeySecret.name }}
+            - name: intent-key
+              mountPath: /etc/nullfield/intent-key
+              readOnly: true
+            {{- end }}
+            {{- if .Values.extproc.existingPolicyConfigMap }}
+            - name: policy
+              mountPath: /etc/nullfield
+              readOnly: true
+            {{- end }}
+          {{- end }}
+          readinessProbe:
+            grpc:
+              port: {{ .Values.extproc.grpcPort }}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            grpc:
+              port: {{ .Values.extproc.grpcPort }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.extproc.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      {{- if or .Values.extproc.signingKeySecret.name .Values.extproc.existingPolicyConfigMap }}
+      volumes:
+        {{- if .Values.extproc.signingKeySecret.name }}
+        - name: intent-key
+          secret:
+            secretName: {{ .Values.extproc.signingKeySecret.name }}
+        {{- end }}
+        {{- if .Values.extproc.existingPolicyConfigMap }}
+        - name: policy
+          configMap:
+            name: {{ .Values.extproc.existingPolicyConfigMap }}
+        {{- end }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-extproc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extproc
+    istio.io/use-waypoint: none
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "nullfield.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: extproc
+  ports:
+    - name: grpc
+      port: {{ .Values.extproc.grpcPort }}
+      targetPort: grpc
+      protocol: TCP
+      appProtocol: grpc
+    - name: http
+      port: {{ .Values.extproc.httpPort }}
+      targetPort: http
+      protocol: TCP
+      appProtocol: http
+{{- end }}

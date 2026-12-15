@@ -1,0 +1,102 @@
+{{- if .Values.injector.enabled }}
+{{- $fullname := include "nullfield.fullname" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-injector
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: injector
+spec:
+  replicas: {{ .Values.injector.replicas }}
+  selector:
+    matchLabels:
+      {{- include "nullfield.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: injector
+  template:
+    metadata:
+      labels:
+        {{- include "nullfield.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: injector
+        istio.io/dataplane-mode: none
+    spec:
+      containers:
+        - name: injector
+          image: "{{ .Values.injector.image.repository }}:{{ .Values.injector.image.tag }}"
+          imagePullPolicy: {{ .Values.injector.image.pullPolicy }}
+          ports:
+            - name: webhook
+              containerPort: {{ .Values.injector.listenPort }}
+              protocol: TCP
+          env:
+            - name: NULLFIELD_INJECTOR_ADDR
+              value: ":{{ .Values.injector.listenPort }}"
+            {{- if .Values.injector.tlsSecretName }}
+            - name: NULLFIELD_INJECTOR_TLS_CERT
+              value: "/etc/nullfield/tls/tls.crt"
+            - name: NULLFIELD_INJECTOR_TLS_KEY
+              value: "/etc/nullfield/tls/tls.key"
+            {{- end }}
+          {{- if .Values.injector.tlsSecretName }}
+          volumeMounts:
+            - name: webhook-tls
+              mountPath: /etc/nullfield/tls
+              readOnly: true
+          {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: webhook
+              {{- if .Values.injector.tlsSecretName }}
+              scheme: HTTPS
+              {{- end }}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: webhook
+              {{- if .Values.injector.tlsSecretName }}
+              scheme: HTTPS
+              {{- end }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.injector.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      {{- if .Values.injector.tlsSecretName }}
+      volumes:
+        - name: webhook-tls
+          secret:
+            secretName: {{ .Values.injector.tlsSecretName }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-injector
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nullfield.labels" . | nindent 4 }}
+    app.kubernetes.io/component: injector
+    istio.io/use-waypoint: none
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "nullfield.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: injector
+  ports:
+    - name: https
+      port: 443
+      targetPort: webhook
+      protocol: TCP
+{{- end }}

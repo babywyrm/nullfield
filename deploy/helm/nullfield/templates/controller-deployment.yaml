@@ -1,4 +1,5 @@
 {{- if .Values.controller.enabled }}
+{{- $ctrlSA := default (include "nullfield.fullname" .) .Values.serviceAccount.name -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -18,12 +19,13 @@ spec:
       labels:
         {{- include "nullfield.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: controller
+        istio.io/dataplane-mode: none
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: {{ .Values.controller.adminPort | quote }}
+        prometheus.io/port: {{ .Values.controller.healthPort | quote }}
         prometheus.io/path: "/metrics"
     spec:
-      serviceAccountName: {{ include "nullfield.fullname" . }}
+      serviceAccountName: {{ $ctrlSA }}
       containers:
         - name: controller
           image: "{{ .Values.controller.image.repository }}:{{ .Values.controller.image.tag }}"
@@ -57,9 +59,11 @@ spec:
             {{- toYaml .Values.controller.resources | nindent 12 }}
           securityContext:
             runAsNonRoot: true
-            runAsUser: 65534
+            runAsUser: 65532
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
 {{- end }}

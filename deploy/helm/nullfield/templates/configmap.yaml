@@ -10,7 +10,7 @@ metadata:
     nullfield.io/target: {{ .name }}
 data:
   NULLFIELD_LISTEN_ADDR: ":{{ $.Values.sidecar.listenPort }}"
-  NULLFIELD_UPSTREAM_ADDR: "localhost:{{ .upstreamPort | default 8080 }}"
+  NULLFIELD_UPSTREAM_ADDR: {{ .upstreamAddr | default (printf "localhost:%v" (.upstreamPort | default 8080)) | quote }}
   NULLFIELD_ADMIN_ADDR: ":{{ $.Values.sidecar.adminPort }}"
   NULLFIELD_IDENTITY_HEADER: {{ ((.identity).header) | default $.Values.identity.header | quote }}
   NULLFIELD_JWKS_URL: {{ ((.identity).jwksURL) | default $.Values.identity.jwksURL | quote }}
@@ -21,7 +21,25 @@ data:
   NULLFIELD_CIRCUIT_MAX_DURATION: {{ ((.circuit).maxDuration) | default $.Values.circuit.maxDuration | quote }}
   NULLFIELD_AUDIT_LOG_LEVEL: {{ ((.audit).logLevel) | default $.Values.audit.logLevel | quote }}
   NULLFIELD_AUDIT_ENDPOINT: {{ ((.audit).otelEndpoint) | default $.Values.audit.otelEndpoint | quote }}
+  {{- $intentEnabled := ((.intentSigner).enabled) | default $.Values.sidecar.intentSigner.enabled -}}
+  {{- if $intentEnabled }}
+  NULLFIELD_INTENT_SIGNER_ENABLED: "true"
+  NULLFIELD_INTENT_ISSUER: {{ ((.intentSigner).issuer) | default $.Values.sidecar.intentSigner.issuer | quote }}
+  NULLFIELD_INTENT_AUDIENCE: {{ ((.intentSigner).audience) | default $.Values.sidecar.intentSigner.audience | quote }}
+  NULLFIELD_INTENT_TTL: {{ ((.intentSigner).ttl) | default $.Values.sidecar.intentSigner.ttl | quote }}
+  {{- if or ((.intentSigner).keyId) $.Values.sidecar.intentSigner.keyId }}
+  NULLFIELD_INTENT_KID: {{ ((.intentSigner).keyId) | default $.Values.sidecar.intentSigner.keyId | quote }}
+  {{- end }}
+  {{- if or ((.intentSigner).keyFile) $.Values.sidecar.intentSigner.keyFile }}
+  NULLFIELD_INTENT_KEY_FILE: {{ ((.intentSigner).keyFile) | default $.Values.sidecar.intentSigner.keyFile | quote }}
+  {{- end }}
+  {{- end }}
+  {{- if or ((.vault).addr) $.Values.sidecar.vault.addr }}
+  NULLFIELD_VAULT_ADDR: {{ ((.vault).addr) | default $.Values.sidecar.vault.addr | quote }}
+  NULLFIELD_VAULT_ROLE: {{ ((.vault).role) | default $.Values.sidecar.vault.role | quote }}
+  NULLFIELD_VAULT_AUTH_METHOD: {{ ((.vault).authMethod) | default $.Values.sidecar.vault.authMethod | quote }}
+  {{- end }}
   {{- if $.Values.controller.enabled }}
-  NULLFIELD_CONTROLLER_ADDR: "{{ include "nullfield.fullname" $ }}-controller.{{ $.Release.Namespace }}:{{ $.Values.controller.grpcPort }}"
+  NULLFIELD_CONTROLLER_ADDR: "{{ include "nullfield.fullname" $ }}-controller.{{ $.Release.Namespace }}.svc.cluster.local:{{ $.Values.controller.grpcPort }}"
   {{- end }}
 {{- end }}

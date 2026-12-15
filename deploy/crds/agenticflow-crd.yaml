@@ -40,6 +40,21 @@ spec:
                   items:
                     type: object
                     x-kubernetes-preserve-unknown-fields: true
+                identity:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                runToken:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                httpSignature:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                intentToken:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                circuitBreaker:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
                 network:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true

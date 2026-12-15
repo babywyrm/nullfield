@@ -1,32 +1,59 @@
-# nullfield Helm Chart
+# nullfield Helm Chart (`0.12.0`)
 
-Arbiter for MCP and agentic traffic. Deploys a sidecar proxy that intercepts every MCP tool call and enforces policy. Optionally adds a controller pod for centralized holds, shared budgets, and webhook alerting.
+Kubernetes Helm chart for the complete `nullfield` 5-fact runtime arbiter:
+
+- **CRDs (`crds/`):** `AgenticFlow`, `NullfieldPolicy`, and `ToolRegistry` (`nullfield.io/v1alpha1`)
+- **`controller`:** Cluster control plane (`NullfieldController` + `PostureSync` gRPC on `:9092`, `/admin/holds` + `/admin/posture` on `:9093`, health/metrics on `:9091`, and `AgenticFlow` reconciliation)
+- **`extauthz`:** Envoy / Istio ambient `ext_authz` gRPC arbiter (`:9191` gRPC, `:9192` metrics) enforcing peer workload, `Txn-Token`, RFC 9421 PoP, `Txn-Intent`, and cluster-wide posture taints
+- **`extproc`:** Envoy `ext_proc` gRPC response processor (`:9193` gRPC, `:9194` metrics + JWKS) minting `Txn-Intent` JWS receipts over buffered JSON and SSE LLM tool calls
+- **`tetragon`:** Node-local DaemonSet (`:9192` metrics) consuming Cilium Tetragon `unix:///var/run/tetragon/tetragon.sock` (`Transports B, C, D`), attributing processes to SPIFFE ServiceAccounts, and syncing taints across nodes
+- **`targets[]` + `sidecar`:** Standalone or sidecar `cmd/nullfield` HTTP proxy ConfigMaps (`Transports A, B, E`), including standalone `Txn-Intent` signing without Envoy
+- **`injector`:** Optional Kubernetes mutating admission webhook (`:8443`)
+
+For ready-to-apply Amazon EKS topologies (`Istio ambient + Tetragon` and `standalone mesh-free`), see [`examples/eks/`](../../../examples/eks/README.md).
 
 ---
 
-## Which mode should I use?
+## Deployment Topologies
 
-**Start with sidecar-only.** It covers 90% of use cases with zero extra infrastructure.
-
-| I need... | Mode | What to set |
-|---|---|---|
-| Policy enforcement on one MCP server | Sidecar-only | `controller.enabled=false` (default) |
-| Multiple MCP servers, each with own policy | Sidecar-only + targets | `controller.enabled=false`, add `targets[]` |
-| Shared budgets across replicas | Full | `controller.enabled=true` |
-| Centralized hold approvals (one admin API) | Full | `controller.enabled=true` |
-| Webhook/Slack alerting | Full | `controller.enabled=true` + `controller.alerting.webhook` |
-| Just evaluating nullfield | Sidecar-only, no Helm | Run the binary directly (see below) |
+| Topology                          | Flags to enable                                                                                     | What gets deployed                                                                                   |
+| --------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Sidecar / standalone proxy        | `targets[]` (default)                                                                               | CRDs + per-target `ConfigMap` pairs (`-nullfield-config` + `-nullfield-tools`)                       |
+| Standalone + controller + posture | `controller.enabled=true`, `tetragon.enabled=true`, `targets[]`                                     | CRDs + Controller + Tetragon DaemonSet + per-target `ConfigMap` pairs                                |
+| Istio ambient + Cilium Tetragon   | `controller.enabled=true`, `extauthz.enabled=true`, `extproc.enabled=true`, `tetragon.enabled=true` | CRDs + Controller + `ext_authz` + `ext_proc` + Tetragon DaemonSet (full 5-fact ensemble, multi-node) |
 
 ---
 
 ## Quick Install
 
-### Sidecar-only (recommended starting point)
+### 1. Istio Ambient + Cilium Tetragon (EKS / GKE / AKS / k3s)
 
-No controller, no extra pods. Just a sidecar next to your MCP server.
+When running `extproc.replicas > 1`, create a shared Ed25519 or ECDSA P-256 PKCS#8 signing key Secret first so every `nullfield-extproc` replica signs with the same `kid` and serves identical `/.well-known/jwks.json`:
 
 ```bash
-helm install nullfield deploy/helm/nullfield/ \
+kubectl create namespace zerotrust
+openssl genpkey -algorithm Ed25519 -out /tmp/signing-key.pem
+kubectl -n zerotrust create secret generic nullfield-intent-signing-key \
+  --from-file=signing-key.pem=/tmp/signing-key.pem
+rm -f /tmp/signing-key.pem
+
+helm upgrade --install nullfield deploy/helm/nullfield \
+  --namespace zerotrust \
+  -f examples/eks/values-ambient.yaml
+```
+
+### 2. Standalone Proxy + Controller (No Service Mesh Required)
+
+```bash
+helm upgrade --install nullfield deploy/helm/nullfield \
+  --namespace zerotrust --create-namespace \
+  -f examples/eks/values-standalone.yaml
+```
+
+### 3. Minimal Single-Target ConfigMaps Only
+
+```bash
+helm upgrade --install nullfield deploy/helm/nullfield \
   --set 'targets[0].name=my-service' \
   --set 'targets[0].namespace=default' \
   --set 'targets[0].upstreamPort=8080' \
@@ -34,244 +61,87 @@ helm install nullfield deploy/helm/nullfield/ \
   --set 'targets[0].registryFile=files/examples/tools-minimal.yaml'
 ```
 
-This creates two ConfigMaps (`my-service-nullfield-config` and `my-service-nullfield-tools`) in the `default` namespace. Then add the sidecar to your Deployment:
-
-```yaml
-containers:
-  - name: my-mcp-server
-    image: my-app:latest
-    ports:
-      - containerPort: 8080
-  - name: nullfield
-    image: ghcr.io/babywyrm/nullfield:latest
-    ports:
-      - name: proxy
-        containerPort: 9090
-      - name: admin
-        containerPort: 9091
-    envFrom:
-      - configMapRef:
-          name: my-service-nullfield-config
-    volumeMounts:
-      - name: nullfield-tools
-        mountPath: /etc/nullfield
-        readOnly: true
-    securityContext:
-      runAsNonRoot: true
-      runAsUser: 65534
-      readOnlyRootFilesystem: true
-volumes:
-  - name: nullfield-tools
-    configMap:
-      name: my-service-nullfield-tools
-```
-
-Update your Service to point at port 9090 (nullfield) instead of 8080 (your app).
-
-### Without Helm (bare binary)
-
-```bash
-export NULLFIELD_UPSTREAM_ADDR=localhost:8080
-export NULLFIELD_POLICY_PATH=policy.yaml
-export NULLFIELD_REGISTRY_PATH=tools.yaml
-./nullfield
-```
-
-### Docker Compose
-
-```bash
-docker compose up -d
-bash tests/smoke.sh
-```
-
-### Full mode (controller + sidecar)
-
-For teams that need centralized holds, shared budgets across replicas, or webhook alerting:
-
-```bash
-helm install nullfield deploy/helm/nullfield/ \
-  --set controller.enabled=true \
-  --set 'targets[0].name=brain-gateway' \
-  --set 'targets[0].namespace=camazotz' \
-  --set 'targets[0].upstreamPort=8080' \
-  --set 'targets[0].policyFile=files/camazotz/policy.yaml' \
-  --set 'targets[0].registryFile=files/camazotz/tools.yaml' \
-  --set monitoring.serviceMonitor.enabled=true \
-  --set monitoring.alertRules.enabled=true
-```
-
 ---
 
-## Deployment Modes
+## Key Values Reference
 
-| Mode | `controller.enabled` | `targets` | What gets deployed |
-|---|---|---|---|
-| Sidecar-only (default) | `false` | 1+ entries | Per-target ConfigMaps only |
-| Full | `true` | 1+ entries | Controller Deployment + Service + RBAC + per-target ConfigMaps |
-| Controller-only | `true` | `[]` | Controller Deployment + Service + RBAC (sidecars managed externally) |
+### Controller (`controller.*`)
 
----
+| Key                            | Default                                 | Description                                                               |
+| ------------------------------ | --------------------------------------- | ------------------------------------------------------------------------- |
+| `controller.enabled`           | `false`                                 | Deploy `nullfield-controller` + RBAC                                      |
+| `controller.replicas`          | `1`                                     | Controller replica count                                                  |
+| `controller.image.repository`  | `ghcr.io/babywyrm/nullfield-controller` | Controller image                                                          |
+| `controller.grpcPort`          | `9092`                                  | gRPC port (`NullfieldController` + `PostureSync`)                         |
+| `controller.adminPort`         | `9093`                                  | Admin HTTP port (`/admin/holds`, `/admin/posture`)                        |
+| `controller.healthPort`        | `9091`                                  | Health (`/healthz`, `/readyz`) and Prometheus `/metrics` port             |
+| `controller.crdWatch.enabled`  | `true`                                  | Reconcile `AgenticFlow` into `ConfigMap/nullfield-flow-<name>` + controls |
+| `controller.crdWatch.interval` | `15s`                                   | `AgenticFlow` reconciliation poll interval                                |
+| `controller.alerting.webhook`  | `""`                                    | Webhook URL for hold and posture alerts                                   |
 
-## Values Reference
+### Envoy / Istio `ext_authz` (`extauthz.*`)
 
-### Controller
+| Key                                   | Default   | Description                                                                      |
+| ------------------------------------- | --------- | -------------------------------------------------------------------------------- |
+| `extauthz.enabled`                    | `false`   | Deploy `nullfield-extauthz` (`:9191` gRPC, `:9192` metrics)                      |
+| `extauthz.replicas`                   | `1`       | Replica count (stays `NOT_SERVING` until initial `WatchTaints` snapshot syncs)   |
+| `extauthz.mode`                       | `observe` | `observe`, `enforce`, or `no-op`                                                 |
+| `extauthz.existingPolicyConfigMap`    | `""`      | Mount controller-compiled `nullfield-flow-<name>` instead of inline `policy`     |
+| `extauthz.operations`                 | `{}`      | Map of `<file>.yaml: <OperationMap YAML>` mounted at `/etc/nullfield/operations` |
+| `extauthz.kubeEvents`                 | `false`   | Emit Kubernetes Warning `Event` objects on `Txn-Token` / `Txn-Intent` / taint    |
+| `extauthz.serviceAccount.annotations` | `{}`      | Cloud IAM annotations (e.g. EKS IRSA `eks.amazonaws.com/role-arn`)               |
 
-| Key | Default | Description |
-|---|---|---|
-| `controller.enabled` | `false` | Deploy the controller pod |
-| `controller.replicas` | `1` | Controller replica count |
-| `controller.image.repository` | `ghcr.io/babywyrm/nullfield-controller` | Controller image |
-| `controller.image.tag` | `latest` | Controller image tag |
-| `controller.grpcPort` | `9092` | gRPC port (sidecar-to-controller) |
-| `controller.adminPort` | `9093` | Admin REST API port |
-| `controller.healthPort` | `9091` | Health/metrics port |
-| `controller.resources` | 100m/128Mi req, 500m/256Mi lim | CPU/memory |
-| `controller.alerting.webhook` | `""` | Webhook URL for alerts |
-| `controller.alerting.slack.channel` | `""` | Slack channel |
-| `controller.alerting.slack.token` | `""` | Slack bot token |
+### Envoy `ext_proc` Intent Signer (`extproc.*`)
 
-### Sidecar
+| Key                               | Default                              | Description                                                                       |
+| --------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------- |
+| `extproc.enabled`                 | `false`                              | Deploy `nullfield-extproc` (`:9193` gRPC, `:9194` HTTP metrics + JWKS)            |
+| `extproc.replicas`                | `1`                                  | Replica count (`> 1` requires `extproc.signingKeySecret.name` — enforced at lint) |
+| `extproc.issuer`                  | `https://extproc.nullfield.internal` | `iss` claim in minted `Txn-Intent` JWS receipts                                   |
+| `extproc.audience`                | `cluster.local`                      | `aud` claim in minted `Txn-Intent` JWS receipts                                   |
+| `extproc.ttl`                     | `60s`                                | Lifetime of minted `Txn-Intent` JWS receipts                                      |
+| `extproc.signingKeySecret.name`   | `""`                                 | Secret holding PEM PKCS#8 Ed25519 or ECDSA P-256 private key                      |
+| `extproc.signingKeySecret.key`    | `signing-key.pem`                    | Key inside `signingKeySecret.name`                                                |
+| `extproc.existingPolicyConfigMap` | `""`                                 | Optional `NullfieldPolicy` ConfigMap to verify `Txn-Token` on `RequestHeaders`    |
 
-| Key | Default | Description |
-|---|---|---|
-| `sidecar.image.repository` | `ghcr.io/babywyrm/nullfield` | Sidecar image |
-| `sidecar.image.tag` | `latest` | Sidecar image tag |
-| `sidecar.listenPort` | `9090` | Proxy listen port |
-| `sidecar.adminPort` | `9091` | Admin/health port |
-| `sidecar.resources` | 50m/64Mi req, 200m/128Mi lim | CPU/memory |
+### Cilium Tetragon Adapter (`tetragon.*`)
 
-### Targets
+| Key                                | Default                | Description                                                                   |
+| ---------------------------------- | ---------------------- | ----------------------------------------------------------------------------- |
+| `tetragon.enabled`                 | `false`                | Deploy `nullfield-tetragon` DaemonSet (`:9192` health/metrics)                |
+| `tetragon.mode`                    | `observe`              | `observe` (metrics/events only) or `enforce` (taint workload + `ReportTaint`) |
+| `tetragon.socketDir`               | `/var/run/tetragon`    | Host directory containing Cilium Tetragon's `tetragon.sock`                   |
+| `tetragon.trustDomain`             | `cluster.local`        | SPIFFE trust domain synthesized for `(namespace, serviceAccount)`             |
+| `tetragon.taintTTL`                | `15m`                  | Default taint TTL reported to `PostureSync`                                   |
+| `tetragon.existingPolicyConfigMap` | `""`                   | Mount controller-compiled `nullfield-flow-<name>` instead of inline `policy`  |
+| `tetragon.tolerations`             | `[{operator: Exists}]` | Node tolerations so every node running Tetragon is covered                    |
 
-Each entry in `targets[]` generates a ConfigMap pair (env config + policy/tools) for one workload:
+### Standalone / Sidecar Proxy (`sidecar.*` + `targets[]`)
 
-| Key | Required | Description |
-|---|---|---|
-| `name` | yes | Target name (used in ConfigMap naming) |
-| `namespace` | no | Target namespace (defaults to release namespace) |
-| `upstreamPort` | no | Your app's port (default `8080`) |
-| `policyFile` | no | Policy YAML path in chart `files/` directory |
-| `registryFile` | no | Tool registry YAML path in chart `files/` directory |
-| `identity.header` | no | Override identity extraction header |
-| `identity.jwksURL` | no | Override JWKS endpoint |
-| `circuit.maxCalls` | no | Override circuit breaker call limit |
-| `circuit.maxDuration` | no | Override circuit breaker duration |
-| `audit.logLevel` | no | Override audit log level |
-| `audit.otelEndpoint` | no | Override OTLP collector endpoint |
+| Key                            | Default                    | Description                                                              |
+| ------------------------------ | -------------------------- | ------------------------------------------------------------------------ |
+| `sidecar.listenPort`           | `9090`                     | HTTP reverse proxy port                                                  |
+| `sidecar.adminPort`            | `9091`                     | Health (`/healthz`, `/readyz`), `/metrics`, and `/.well-known/jwks.json` |
+| `sidecar.intentSigner.enabled` | `false`                    | Mint `Txn-Intent` directly on standalone LLM proxy responses             |
+| `sidecar.vault.addr`           | `""`                       | Optional Vault address for `SCOPE` credential exchange                   |
+| `targets[].name`               | required                   | Workload name (`<name>-nullfield-config` + `<name>-nullfield-tools`)     |
+| `targets[].upstreamAddr`       | `localhost:<upstreamPort>` | Explicit upstream `host:port` (or URL) when proxying remote services     |
 
-### Global Defaults
+### Monitoring (`monitoring.*`)
 
-Applied to all targets unless overridden per-target:
-
-| Key | Default | Description |
-|---|---|---|
-| `identity.header` | `Authorization` | Header to extract Bearer token from |
-| `identity.jwksURL` | `""` | JWKS endpoint (empty = noop verifier) |
-| `circuit.maxCalls` | `100` | Max tool calls per session |
-| `circuit.maxDuration` | `5m` | Max session duration |
-| `audit.logLevel` | `FULL` | Audit verbosity: `FULL`, `SUMMARY`, `NONE` |
-| `audit.otelEndpoint` | `""` | OTLP gRPC endpoint (empty = disabled) |
-
-### Monitoring
-
-| Key | Default | Description |
-|---|---|---|
-| `monitoring.serviceMonitor.enabled` | `false` | Create Prometheus ServiceMonitor |
-| `monitoring.serviceMonitor.interval` | `15s` | Scrape interval |
-| `monitoring.alertRules.enabled` | `false` | Create PrometheusRule (5 alert rules) |
-| `monitoring.grafanaDashboard.enabled` | `false` | Create Grafana dashboard ConfigMap |
-
-### Other
-
-| Key | Default | Description |
-|---|---|---|
-| `mesh.provider` | `none` | Service mesh: `none`, `istio`, `linkerd`, `cilium` |
-| `serviceAccount.create` | `true` | Create ServiceAccount |
-| `serviceAccount.name` | `""` | Override SA name |
-| `serviceAccount.annotations` | `{}` | SA annotations (e.g. IRSA, Workload Identity) |
+| Key                                   | Default | Description                                                                           |
+| ------------------------------------- | ------- | ------------------------------------------------------------------------------------- |
+| `monitoring.serviceMonitor.enabled`   | `false` | Scrape `controller` (`health`), `extauthz`/`tetragon` (`metrics`), `extproc` (`http`) |
+| `monitoring.alertRules.enabled`       | `false` | Install `PrometheusRule` (latency, error rate, holds, taints, PoP & Intent refusals)  |
+| `monitoring.grafanaDashboard.enabled` | `false` | Install Grafana dashboard `ConfigMap`                                                 |
 
 ---
-
-## Target Configuration Examples
-
-### Single target, sidecar-only
-
-```yaml
-controller:
-  enabled: false
-
-targets:
-  - name: my-api
-    namespace: default
-    upstreamPort: 3000
-    policyFile: files/examples/policy-minimal.yaml
-    registryFile: files/examples/tools-minimal.yaml
-```
-
-### Multiple targets with controller
-
-```yaml
-controller:
-  enabled: true
-  alerting:
-    webhook: "https://hooks.slack.com/services/T.../B.../xxx"
-
-targets:
-  - name: brain-gateway
-    namespace: camazotz
-    upstreamPort: 8080
-    policyFile: files/camazotz/policy.yaml
-    registryFile: files/camazotz/tools.yaml
-    identity:
-      jwksURL: "https://zitadel.camazotz.svc:8080/.well-known/jwks.json"
-    circuit:
-      maxCalls: 50
-
-  - name: mcp-server
-    namespace: artifice
-    upstreamPort: 3000
-    policyFile: files/examples/policy-minimal.yaml
-    registryFile: files/examples/tools-minimal.yaml
-
-monitoring:
-  serviceMonitor:
-    enabled: true
-  alertRules:
-    enabled: true
-  grafanaDashboard:
-    enabled: true
-```
-
----
-
-## Using the Sidecar Snippet (Helm subchart)
-
-If your app uses Helm, add nullfield as a dependency and use the template helper:
-
-```yaml
-# Chart.yaml
-dependencies:
-  - name: nullfield
-    version: "0.6.0"
-    repository: "file://path/to/nullfield/deploy/helm/nullfield"
-```
-
-```yaml
-# In your deployment template
-containers:
-  - name: my-app
-    image: my-app:latest
-  {{- include "nullfield.sidecar" .Subcharts.nullfield | nindent 2 }}
-```
 
 ## Bundled Policy Files
 
-The chart includes ready-to-use policy and registry files:
-
-| Path | Description |
-|---|---|
-| `files/camazotz/policy.yaml` | 139-tool tiered policy (ALLOW safe, ALLOW write, DENY dangerous, DENY *) |
-| `files/camazotz/tools.yaml` | 139-tool registry for the camazotz MCP server |
-| `files/examples/policy-minimal.yaml` | 3-rule starter policy |
-| `files/examples/tools-minimal.yaml` | 3-tool starter registry |
-
-Add your own policy files under `files/your-app/` and reference them in `targets[].policyFile`.
+| Path                                 | Description                                                            |
+| ------------------------------------ | ---------------------------------------------------------------------- |
+| `files/camazotz/policy.yaml`         | 139-tool tiered policy (`ALLOW` safe, `ALLOW` write, `DENY` dangerous) |
+| `files/camazotz/tools.yaml`          | 139-tool registry for the `camazotz` MCP server                        |
+| `files/examples/policy-minimal.yaml` | 3-rule starter policy                                                  |
+| `files/examples/tools-minimal.yaml`  | 3-tool starter registry                                                |

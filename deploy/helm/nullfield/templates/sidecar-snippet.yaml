@@ -23,9 +23,19 @@
       value: ":{{ .Values.sidecar.listenPort }}"
     - name: NULLFIELD_ADMIN_ADDR
       value: ":{{ .Values.sidecar.adminPort }}"
+    {{- if .Values.sidecar.intentSigner.enabled }}
+    - name: NULLFIELD_INTENT_SIGNER_ENABLED
+      value: "true"
+    - name: NULLFIELD_INTENT_ISSUER
+      value: {{ .Values.sidecar.intentSigner.issuer | quote }}
+    - name: NULLFIELD_INTENT_AUDIENCE
+      value: {{ .Values.sidecar.intentSigner.audience | quote }}
+    - name: NULLFIELD_INTENT_TTL
+      value: {{ .Values.sidecar.intentSigner.ttl | quote }}
+    {{- end }}
     {{- if .Values.controller.enabled }}
     - name: NULLFIELD_CONTROLLER_ADDR
-      value: "{{ include "nullfield.fullname" . }}-controller.{{ .Release.Namespace }}:{{ .Values.controller.grpcPort }}"
+      value: "{{ include "nullfield.fullname" . }}-controller.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.controller.grpcPort }}"
     {{- end }}
   envFrom:
     - configMapRef:
@@ -46,9 +56,11 @@
     {{- toYaml .Values.sidecar.resources | nindent 4 }}
   securityContext:
     runAsNonRoot: true
-    runAsUser: 65534
+    runAsUser: 65532
     readOnlyRootFilesystem: true
     allowPrivilegeEscalation: false
     capabilities:
       drop: ["ALL"]
+    seccompProfile:
+      type: RuntimeDefault
 {{- end }}
