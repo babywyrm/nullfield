@@ -8,6 +8,8 @@ import (
 	"github.com/babywyrm/nullfield/pkg/flow"
 )
 
+var version = "dev"
+
 func main() {
 	if err := run(os.Args, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -18,6 +20,10 @@ func main() {
 func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) > 2 {
 		return fmt.Errorf("usage: %s [agentic-flow.yaml]", args[0])
+	}
+	if len(args) == 2 && (args[1] == "-version" || args[1] == "--version") {
+		_, err := fmt.Fprintln(stdout, version)
+		return err
 	}
 
 	var data []byte

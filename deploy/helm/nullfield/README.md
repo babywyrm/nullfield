@@ -1,4 +1,4 @@
-# nullfield Helm Chart (`0.12.0`)
+# nullfield Helm Chart (`0.13.0`)
 
 Kubernetes Helm chart for the complete `nullfield` 5-fact runtime arbiter:
 
@@ -37,9 +37,13 @@ kubectl -n zerotrust create secret generic nullfield-intent-signing-key \
   --from-file=signing-key.pem=/tmp/signing-key.pem
 rm -f /tmp/signing-key.pem
 
-helm upgrade --install nullfield deploy/helm/nullfield \
+helm upgrade --install nullfield oci://ghcr.io/babywyrm/charts/nullfield \
+  --version 0.13.0 \
   --namespace zerotrust \
   -f examples/eks/values-ambient.yaml
+
+# Or from a local checkout:
+# helm upgrade --install nullfield deploy/helm/nullfield --namespace zerotrust -f examples/eks/values-ambient.yaml
 ```
 
 ### 2. Standalone Proxy + Controller (No Service Mesh Required)

@@ -74,3 +74,13 @@ spec:
 		}
 	}
 }
+
+func TestRunVersionFlag(t *testing.T) {
+	var out bytes.Buffer
+	if err := run([]string{"nullfield-compile", "--version"}, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("run(--version) error: %v", err)
+	}
+	if strings.TrimSpace(out.String()) != version {
+		t.Fatalf("got version %q, want %q", strings.TrimSpace(out.String()), version)
+	}
+}

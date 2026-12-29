@@ -9,7 +9,7 @@
 */}}
 {{- define "nullfield.sidecar" -}}
 - name: nullfield
-  image: "{{ .Values.sidecar.image.repository }}:{{ .Values.sidecar.image.tag }}"
+  image: "{{ .Values.sidecar.image.repository }}:{{ default .Chart.AppVersion .Values.sidecar.image.tag }}"
   imagePullPolicy: {{ .Values.sidecar.image.pullPolicy }}
   ports:
     - name: proxy

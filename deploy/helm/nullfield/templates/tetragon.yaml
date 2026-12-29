@@ -103,7 +103,7 @@ spec:
       {{- end }}
       containers:
         - name: tetragon-adapter
-          image: "{{ .Values.tetragon.image.repository }}:{{ .Values.tetragon.image.tag }}"
+          image: "{{ .Values.tetragon.image.repository }}:{{ default .Chart.AppVersion .Values.tetragon.image.tag }}"
           imagePullPolicy: {{ .Values.tetragon.image.pullPolicy }}
           ports:
             - name: metrics

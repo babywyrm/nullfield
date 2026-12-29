@@ -22,6 +22,8 @@ import (
 	"github.com/babywyrm/nullfield/pkg/posture"
 )
 
+var version = "dev"
+
 func main() {
 	// Before anything else, so a container health check does not depend on the
 	// service's configuration being loadable.
@@ -103,7 +105,7 @@ func main() {
 	posture.RegisterServer(grpcServer, taints)
 
 	go func() {
-		logger.Info("gRPC server starting", "addr", grpcAddr)
+		logger.Info("gRPC server starting", "addr", grpcAddr, "version", version)
 		if err := grpcServer.Serve(lis); err != nil {
 			logger.Error("gRPC server error", "error", err)
 		}

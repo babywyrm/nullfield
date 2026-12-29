@@ -38,6 +38,8 @@ import (
 	v1alpha1 "github.com/babywyrm/nullfield/api/v1alpha1"
 )
 
+var version = "dev"
+
 func main() {
 	// Before anything else, so a container health check does not depend on the
 	// service's configuration being loadable.
@@ -543,9 +545,9 @@ func main() {
 
 	go func() {
 		if cfg.RoutesPath != "" {
-			logger.Info("nullfield gateway starting", "addr", cfg.ListenAddr, "routes", cfg.RoutesPath)
+			logger.Info("nullfield gateway starting", "addr", cfg.ListenAddr, "routes", cfg.RoutesPath, "version", version)
 		} else {
-			logger.Info("nullfield proxy starting", "addr", cfg.ListenAddr, "upstream", cfg.UpstreamAddr)
+			logger.Info("nullfield proxy starting", "addr", cfg.ListenAddr, "upstream", cfg.UpstreamAddr, "version", version)
 		}
 		if err := proxyServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logger.Error("proxy server error", "error", err)

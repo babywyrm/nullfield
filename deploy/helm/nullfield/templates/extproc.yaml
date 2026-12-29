@@ -52,7 +52,7 @@ spec:
       {{- end }}
       containers:
         - name: extproc
-          image: "{{ .Values.extproc.image.repository }}:{{ .Values.extproc.image.tag }}"
+          image: "{{ .Values.extproc.image.repository }}:{{ default .Chart.AppVersion .Values.extproc.image.tag }}"
           imagePullPolicy: {{ .Values.extproc.image.pullPolicy }}
           ports:
             - name: grpc

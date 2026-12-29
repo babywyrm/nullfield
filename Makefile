@@ -50,18 +50,18 @@ lint:
 	golangci-lint run ./...
 
 docker:
-	docker build -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .
+	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .
 
 docker-extauthz:
-	docker build --platform linux/amd64 -f Dockerfile.extauthz \
+	docker build --platform linux/amd64 --build-arg VERSION=$(VERSION) -f Dockerfile.extauthz \
 		-t $(IMAGE)-extauthz:$(VERSION) -t $(IMAGE)-extauthz:latest .
 
 docker-extproc:
-	docker build --platform linux/amd64 -f Dockerfile.extproc \
+	docker build --platform linux/amd64 --build-arg VERSION=$(VERSION) -f Dockerfile.extproc \
 		-t $(IMAGE)-extproc:$(VERSION) -t $(IMAGE)-extproc:latest .
 
 docker-tetragon:
-	docker build --platform linux/amd64 -f Dockerfile.tetragon \
+	docker build --platform linux/amd64 --build-arg VERSION=$(VERSION) -f Dockerfile.tetragon \
 		-t $(IMAGE)-tetragon:$(VERSION) -t $(IMAGE)-tetragon:latest .
 
 push: docker

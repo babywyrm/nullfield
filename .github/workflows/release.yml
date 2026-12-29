@@ -1,0 +1,248 @@
+name: Release
+
+# Publishes multi-arch (linux/amd64 + linux/arm64) container images to GHCR,
+# pushes the OCI Helm chart to oci://ghcr.io/<owner>/charts/nullfield, and
+# creates a GitHub Release with static CLI tarballs and SHA256SUMS on v* tags.
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build multi-arch images and package Helm chart without pushing'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  verify:
+    name: Verify build, tests, and chart version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      semver: ${{ steps.meta.outputs.semver }}
+      push: ${{ steps.meta.outputs.push }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+            SEMVER="${VERSION#v}"
+            IS_TAG="true"
+            PUSH="true"
+
+            CHART_VER="$(awk '/^version:/ {print $2}' deploy/helm/nullfield/Chart.yaml)"
+            APP_VER="$(awk -F'"' '/^appVersion:/ {print $2}' deploy/helm/nullfield/Chart.yaml)"
+            if [[ "${CHART_VER}" != "${SEMVER}" ]]; then
+              echo "::error::Chart.yaml version (${CHART_VER}) does not match git tag SemVer (${SEMVER})"
+              exit 1
+            fi
+            if [[ "${APP_VER}" != "${VERSION}" ]]; then
+              echo "::error::Chart.yaml appVersion (${APP_VER}) does not match git tag (${VERSION})"
+              exit 1
+            fi
+          else
+            VERSION="$(git describe --tags --always)"
+            SEMVER="$(awk '/^version:/ {print $2}' deploy/helm/nullfield/Chart.yaml)"
+            IS_TAG="false"
+            if [[ "${{ inputs.dry_run }}" == "false" ]]; then
+              PUSH="true"
+            else
+              PUSH="false"
+            fi
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "semver=${SEMVER}" >> "${GITHUB_OUTPUT}"
+          echo "is_tag=${IS_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "push=${PUSH}" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: true
+
+      - name: Build, vet, and test
+        run: |
+          make build-all
+          go vet ./...
+          go test -race ./...
+
+      - name: Lint Helm chart and verify CRD sync
+        run: |
+          diff -u deploy/crds deploy/helm/nullfield/crds
+          helm lint deploy/helm/nullfield
+          helm lint deploy/helm/nullfield -f examples/eks/values-ambient.yaml
+          helm lint deploy/helm/nullfield -f examples/eks/values-standalone.yaml
+
+  images:
+    name: Multi-arch image (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: nullfield
+            dockerfile: Dockerfile
+          - image: nullfield-controller
+            dockerfile: Dockerfile.controller
+          - image: nullfield-extauthz
+            dockerfile: Dockerfile.extauthz
+          - image: nullfield-extproc
+            dockerfile: Dockerfile.extproc
+          - image: nullfield-tetragon
+            dockerfile: Dockerfile.tetragon
+          - image: nullfield-injector
+            dockerfile: Dockerfile.injector
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        if: needs.verify.outputs.push == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SEMVER: ${{ needs.verify.outputs.semver }}
+          IS_TAG: ${{ needs.verify.outputs.is_tag }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          REPO="ghcr.io/${OWNER}/${IMAGE}"
+          if [[ "${IS_TAG}" == "true" ]]; then
+            TAGS="${REPO}:${VERSION},${REPO}:${SEMVER}"
+            if [[ "${SEMVER}" != *-* ]]; then
+              TAGS="${TAGS},${REPO}:latest"
+            fi
+          else
+            TAGS="${REPO}:sha-${GITHUB_SHA::7}"
+          fi
+          echo "tags=${TAGS}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.verify.outputs.push == 'true' }}
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: VERSION=${{ needs.verify.outputs.version }}
+          provenance: false
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  helm-and-release:
+    name: OCI Helm chart and GitHub Release
+    runs-on: ubuntu-latest
+    needs: [verify, images]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        if: needs.verify.outputs.is_tag == 'true'
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: true
+
+      - name: Package Helm chart
+        run: |
+          mkdir -p dist
+          helm package deploy/helm/nullfield --destination dist/
+          ls -lh dist/
+
+      - name: Push OCI Helm chart to GHCR
+        if: needs.verify.outputs.push == 'true' && needs.verify.outputs.is_tag == 'true'
+        env:
+          SEMVER: ${{ needs.verify.outputs.semver }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          # Push under /charts so oci://ghcr.io/<owner>/charts/nullfield never
+          # collides with the ghcr.io/<owner>/nullfield container repository.
+          helm push "dist/nullfield-${SEMVER}.tgz" "oci://ghcr.io/${OWNER}/charts"
+
+      - name: Build static CLI release archives and create GitHub Release
+        if: needs.verify.outputs.is_tag == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          SEMVER: ${{ needs.verify.outputs.semver }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE="$(mktemp -d)"
+            for bin in nullfield nullfield-compile; do
+              CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+                go build -ldflags="-s -w -X main.version=${VERSION}" \
+                -o "${STAGE}/${bin}" "./cmd/${bin}"
+            done
+            cp LICENSE README.md "${STAGE}/" 2>/dev/null || cp README.md "${STAGE}/"
+            tar -C "${STAGE}" -czf "dist/nullfield_${SEMVER}_${GOOS}_${GOARCH}.tar.gz" .
+            rm -rf "${STAGE}"
+          done
+
+          (cd dist && sha256sum ./*.tar.gz ./*.tgz > SHA256SUMS)
+
+          python3 - "${SEMVER}" "${VERSION}" "${OWNER}" <<'PY' > /tmp/release-notes.md
+          import re, sys
+
+          semver, version, owner = sys.argv[1], sys.argv[2], sys.argv[3]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          pattern = rf"^## \[{re.escape(semver)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          m = re.search(pattern, text, flags=re.M | re.S)
+          body = m.group(1).strip() if m else f"Release {version}."
+
+          print(body)
+          print("\n---\n")
+          print("### Container Images (`linux/amd64`, `linux/arm64`)\n")
+          for img in [
+              "nullfield",
+              "nullfield-controller",
+              "nullfield-extauthz",
+              "nullfield-extproc",
+              "nullfield-tetragon",
+              "nullfield-injector",
+          ]:
+              print(f"- `ghcr.io/{owner}/{img}:{version}`")
+          print("\n### OCI Helm Chart\n")
+          print("```bash")
+          print(f"helm upgrade --install nullfield oci://ghcr.io/{owner}/charts/nullfield --version {semver} -n zerotrust --create-namespace")
+          print("```")
+          PY
+
+          if gh release view "${VERSION}" >/dev/null 2>&1; then
+            gh release upload "${VERSION}" dist/* --clobber
+            gh release edit "${VERSION}" --title "${VERSION}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "${VERSION}" dist/* --title "${VERSION}" --notes-file /tmp/release-notes.md
+          fi

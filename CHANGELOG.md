@@ -4,11 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Rebuilding the demos so they assert what they describe. Every claim now has a
-script behind it, and running those scripts found five product bugs — four of
-them silent, which is the argument for the exercise.
+## [0.13.0] — 2026-12-29
+
+Rebuilding the demos so they assert what they describe, then extending the
+arbiter across all five runtime facts — workload identity, run tokens + RFC 9421
+proof-of-possession, Cilium Tetragon kernel posture + `TracingPolicyNamespaced`
+compilation, `Txn-Intent` JWS receipts over LLM tool calls, and scoped
+credentials — packaged for multi-arch Kubernetes and Amazon EKS rollouts.
 
 ### Added
+
+- **Helm `0.13.0` chart, Amazon EKS deployment profiles, architecture exhibits, and multi-arch GHCR/OCI release automation**
+  (`deploy/helm/nullfield`, `deploy/manifests/tetragon.yaml`, `examples/eks`,
+  `AGENTS.md`, `docs/diagrams`, `.github/workflows/release.yml`,
+  `Dockerfile*`). Upgrades `deploy/helm/nullfield` from `0.6.0` to `0.13.0` with
+  bundled CRDs, `extauthz`, `extproc` (enforcing a shared PKCS#8 signing key
+  Secret when `replicas > 1`), `tetragon` DaemonSet, `injector`, standalone
+  `Txn-Intent` proxy settings, `AgenticFlow` cryptographic binding pass-through
+  (`runToken`, `httpSignature`, `intentToken`, `circuitBreaker`), and starter
+  EKS profiles (`values-ambient.yaml`, `values-standalone.yaml`,
+  `agentic-flow-incident-responder.yaml`, `waypoint-wiring.yaml`). Publishes
+  multi-arch (`linux/amd64` and AWS Graviton `linux/arm64`) container images to
+  `ghcr.io/babywyrm/nullfield*`, the OCI Helm chart to
+  `oci://ghcr.io/babywyrm/charts/nullfield`, and static CLI binaries on tagged
+  releases.
 
 - **Contract-compiled Cilium Tetragon kernel guards from `AgenticFlow` `spec.host`**
   (`pkg/flow`, `pkg/crdwatcher`, `pkg/policy`, `pkg/tetragon`,

@@ -108,9 +108,13 @@ Install the `nullfield` Helm release and apply the `AgenticFlow` (you can apply 
 kubectl apply -f deploy/helm/nullfield/crds/
 kubectl apply -f examples/eks/agentic-flow-incident-responder.yaml
 
-helm upgrade --install nullfield deploy/helm/nullfield \
+helm upgrade --install nullfield oci://ghcr.io/babywyrm/charts/nullfield \
+  --version 0.13.0 \
   --namespace zerotrust \
   -f examples/eks/values-ambient.yaml
+
+# Or from a local checkout:
+# helm upgrade --install nullfield deploy/helm/nullfield --namespace zerotrust -f examples/eks/values-ambient.yaml
 ```
 
 Verify that `nullfield-controller` compiled the policy `ConfigMap`, `NetworkPolicy`, and `TracingPolicyNamespaced`, and that `nullfield-extauthz` synced its initial `WatchTaints` snapshot:

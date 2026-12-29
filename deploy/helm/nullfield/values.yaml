@@ -3,7 +3,8 @@ controller:
   replicas: 1
   image:
     repository: ghcr.io/babywyrm/nullfield-controller
-    tag: latest
+    # Defaults to Chart.AppVersion (e.g. v0.13.0) when empty.
+    tag: ""
     pullPolicy: IfNotPresent
   grpcPort: 9092
   adminPort: 9093
@@ -31,7 +32,8 @@ extauthz:
   replicas: 1
   image:
     repository: ghcr.io/babywyrm/nullfield-extauthz
-    tag: latest
+    # Defaults to Chart.AppVersion (e.g. v0.13.0) when empty.
+    tag: ""
     pullPolicy: IfNotPresent
   # observe | enforce | no-op
   mode: observe
@@ -83,7 +85,8 @@ extproc:
   replicas: 1
   image:
     repository: ghcr.io/babywyrm/nullfield-extproc
-    tag: latest
+    # Defaults to Chart.AppVersion (e.g. v0.13.0) when empty.
+    tag: ""
     pullPolicy: IfNotPresent
   grpcPort: 9193
   httpPort: 9194
@@ -113,7 +116,8 @@ tetragon:
   enabled: false
   image:
     repository: ghcr.io/babywyrm/nullfield-tetragon
-    tag: latest
+    # Defaults to Chart.AppVersion (e.g. v0.13.0) when empty.
+    tag: ""
     pullPolicy: IfNotPresent
   # observe | enforce
   mode: observe
@@ -168,7 +172,8 @@ injector:
   replicas: 1
   image:
     repository: ghcr.io/babywyrm/nullfield-injector
-    tag: latest
+    # Defaults to Chart.AppVersion (e.g. v0.13.0) when empty.
+    tag: ""
     pullPolicy: IfNotPresent
   listenPort: 8443
   tlsSecretName: ""
@@ -183,7 +188,8 @@ injector:
 sidecar:
   image:
     repository: ghcr.io/babywyrm/nullfield
-    tag: latest
+    # Defaults to Chart.AppVersion (e.g. v0.13.0) when empty.
+    tag: ""
     pullPolicy: IfNotPresent
   listenPort: 9090
   adminPort: 9091

@@ -10,6 +10,8 @@ import (
 	"github.com/babywyrm/nullfield/pkg/injector"
 )
 
+var version = "dev"
+
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
@@ -38,13 +40,13 @@ func main() {
 
 	go func() {
 		if certFile != "" && keyFile != "" {
-			logger.Info("nullfield injector starting (TLS)", "addr", addr)
+			logger.Info("nullfield injector starting (TLS)", "addr", addr, "version", version)
 			if err := server.ListenAndServeTLS(certFile, keyFile); err != nil && err != http.ErrServerClosed {
 				logger.Error("injector server error", "error", err)
 				os.Exit(1)
 			}
 		} else {
-			logger.Warn("nullfield injector starting (plaintext — dev mode only)", "addr", addr)
+			logger.Warn("nullfield injector starting (plaintext — dev mode only)", "addr", addr, "version", version)
 			if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				logger.Error("injector server error", "error", err)
 				os.Exit(1)

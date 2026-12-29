@@ -162,7 +162,7 @@ spec:
       serviceAccountName: {{ $saName }}
       containers:
         - name: extauthz
-          image: "{{ .Values.extauthz.image.repository }}:{{ .Values.extauthz.image.tag }}"
+          image: "{{ .Values.extauthz.image.repository }}:{{ default .Chart.AppVersion .Values.extauthz.image.tag }}"
           imagePullPolicy: {{ .Values.extauthz.image.pullPolicy }}
           ports:
             - name: grpc
